@@ -15,6 +15,7 @@
 #include "ptp_clock.h"
 #include "rtsp_server.h"
 #include "settings.h"
+#include "auto_update.h"
 #include "web_server.h"
 #include "log_stream.h"
 #include "wifi.h"
@@ -171,6 +172,13 @@ void app_main(void) {
            (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 
   buttons_init();
+
+  // Checks GitHub for new firmware while online; confirms a fresh OTA image
+  // once the board has been up and online for a while.
+  auto_update_confirm_image_later();
+  if (auto_update_start() != ESP_OK) {
+    ESP_LOGE(TAG, "Automatic updates unavailable");
+  }
 
   while (1) {
     vTaskDelay(pdMS_TO_TICKS(10000));

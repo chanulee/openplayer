@@ -19,7 +19,7 @@
 ## 폴더 구성
 
 ```
-firmware/               ESP-IDF 5.5 프로젝트(PlatformIO), 웹 UI는 data/www
+firmware/               ESP-IDF 5.5 프로젝트(PlatformIO), 웹 UI는 main/www (펌웨어에 포함)
 hardware/as-008/        보드: KiCad 프로젝트, Gerber zip, BOM, CPL, 렌더 이미지
 hardware/as-008/case/   3D 프린팅 케이스 (STEP + STL)
 docs/                   설치와 설정, Spotify, PCM 캡처 API, 기반 코드와 라이선스 (영어)
@@ -44,6 +44,8 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 | `openplayer` | 기본 펌웨어: AirPlay + Spotify + Bluetooth |
 | `openplayer-capture` | 위 기능 + PCM 캡처 API (개발용, PSRAM 사용) |
 
+**업데이트:** 집 Wi-Fi에 연결되면 몇 시간마다 새 펌웨어를 확인하고, 재생하지 않을 때 저절로 설치합니다(웹 UI의 업데이트 칸, [자세히](docs/FLASHING.md#automatic-updates)).
+
 버튼: 짧게 = 재생/일시정지, 두 번 = 다음 곡, 3초 = Bluetooth 페어링(연결된 폰을 끊고 새 폰을 기다림).
 
 ## 첫 설정
@@ -52,6 +54,8 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 2. **AirPlay**: iPhone/Mac 제어 센터에서 `openplayer`를 고릅니다. 계정이 필요 없습니다.
 3. **Bluetooth**: 휴대폰 Bluetooth 목록에서 `openplayer`를 고릅니다(Just Works 페어링, 구형 기기는 PIN `0000`).
 4. **Spotify Connect** (기본 꺼짐, Premium 필요): 웹 UI의 Spotify Connect 카드(`http://<보드 IP>/#spotify`)에서 켜고, 본인의 Spotify 개발자 앱 Client ID / Secret을 넣은 뒤 재부팅합니다. 계정에 따라 Spotify가 오디오 키를 거부할 수 있고, 켜 두면 내부 RAM이 줄어 AirPlay 연결이 실패할 수 있습니다. [docs/SPOTIFY.md](docs/SPOTIFY.md)
+
+웹 UI는 같은 Wi-Fi에서 `http://openplayer.local/`로 엽니다. 숫자 주소(예: `192.168.0.42`)는 공유기가 나눠 주는 것이라 보통 그대로지만, 공유기를 다시 켜면 바뀔 수 있습니다. 고정하려면 공유기의 DHCP 설정에서 스피커에 주소를 예약하세요. **지금 재생 중**을 전체화면으로 열면 앨범 커버가 나오는데, 휴대폰이 공개 데이터베이스 MusicBrainz / Cover Art Archive에서 찾아옵니다.
 
 게스트 네트워크의 기기 격리나 mDNS 차단이 있으면 AirPlay·Spotify에서 기기가 보이지 않습니다.
 

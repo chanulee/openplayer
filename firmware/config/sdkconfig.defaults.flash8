@@ -3,3 +3,7 @@
 CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
 CONFIG_ESPTOOLPY_FLASHSIZE="8MB"
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="components/boards/partitions.csv"
+
+# Automatic updates: a new image that crashes before it is confirmed
+# (auto_update_confirm_image_later) is rolled back on the next reset.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

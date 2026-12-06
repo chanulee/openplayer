@@ -22,6 +22,7 @@
 #include "led.h"
 #include "wifi.h"
 #include "ota.h"
+#include "auto_update.h"
 #include "log_stream.h"
 #include "rtsp_server.h"
 #include "audio_output.h"
@@ -47,32 +48,24 @@ static httpd_handle_t s_server = NULL;
 
 #define SPIFFS_CHUNK_SIZE 1024
 
-static esp_err_t serve_spiffs_file(httpd_req_t *req, const char *path,
-                                   const char *content_type) {
-  FILE *f = fopen(path, "r");
-  if (!f) {
-    ESP_LOGE(TAG, "Failed to open %s", path);
-    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "File not found");
-    return ESP_FAIL;
-  }
-  httpd_resp_set_type(req, content_type);
-  char buf[SPIFFS_CHUNK_SIZE];
-  size_t n;
-  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-    if (httpd_resp_send_chunk(req, buf, (ssize_t)n) != ESP_OK) {
-      fclose(f);
-      httpd_resp_send_chunk(req, NULL, 0);
-      return ESP_FAIL;
-    }
-  }
-  fclose(f);
-  httpd_resp_send_chunk(req, NULL, 0);
-  return ESP_OK;
+// Pages are embedded in the firmware (main/www), so OTA updates them too.
+#define EMBEDDED_PAGE(sym)                                                     \
+  extern const uint8_t _binary_##sym##_start[] asm("_binary_" #sym "_start"); \
+  extern const uint8_t _binary_##sym##_end[] asm("_binary_" #sym "_end");
+EMBEDDED_PAGE(index_html)
+EMBEDDED_PAGE(logs_html)
+EMBEDDED_PAGE(speedtest_html)
+
+static esp_err_t send_page(httpd_req_t *req, const uint8_t *start,
+                           const uint8_t *end) {
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  return httpd_resp_send(req, (const char *)start, end - start);
 }
 
 // API handlers
 static esp_err_t root_handler(httpd_req_t *req) {
-  return serve_spiffs_file(req, "/spiffs/www/index.html", "text/html");
+  return send_page(req, _binary_index_html_start, _binary_index_html_end);
 }
 
 static esp_err_t favicon_handler(httpd_req_t *req) {
@@ -82,11 +75,54 @@ static esp_err_t favicon_handler(httpd_req_t *req) {
 }
 
 static esp_err_t logs_page_handler(httpd_req_t *req) {
-  return serve_spiffs_file(req, "/spiffs/www/logs.html", "text/html");
+  return send_page(req, _binary_logs_html_start, _binary_logs_html_end);
 }
 
 static esp_err_t speedtest_page_handler(httpd_req_t *req) {
-  return serve_spiffs_file(req, "/spiffs/www/speedtest.html", "text/html");
+  return send_page(req, _binary_speedtest_html_start,
+                   _binary_speedtest_html_end);
+}
+
+static esp_err_t update_get_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  if (!json) {
+    return httpd_resp_send_500(req);
+  }
+  auto_update_status_json(json);
+  char *body = cJSON_PrintUnformatted(json);
+  cJSON_Delete(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  esp_err_t err = httpd_resp_sendstr(req, body ? body : "{}");
+  free(body);
+  return err;
+}
+
+// {"action":"check"|"install"} or {"auto":true|false}
+static esp_err_t update_post_handler(httpd_req_t *req) {
+  char buf[96];
+  int len = req->content_len < sizeof(buf) - 1 ? req->content_len : -1;
+  if (len <= 0 || httpd_req_recv(req, buf, len) != len) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad request");
+    return ESP_FAIL;
+  }
+  buf[len] = 0;
+  cJSON *json = cJSON_Parse(buf);
+  const cJSON *action = cJSON_GetObjectItemCaseSensitive(json, "action");
+  const cJSON *autoi = cJSON_GetObjectItemCaseSensitive(json, "auto");
+  esp_err_t err = ESP_ERR_INVALID_ARG;
+  if (cJSON_IsBool(autoi)) {
+    err = auto_update_set_enabled(cJSON_IsTrue(autoi));
+  } else if (cJSON_IsString(action) && !strcmp(action->valuestring, "check")) {
+    err = auto_update_check_now();
+  } else if (cJSON_IsString(action) &&
+             !strcmp(action->valuestring, "install")) {
+    err = auto_update_install_now();
+  }
+  cJSON_Delete(json);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_sendstr(req, err == ESP_OK ? "{\"success\":true}"
+                                               : "{\"success\":false}");
 }
 
 // Tiny endpoint used by JS for RTT timing. Returns minimal body.
@@ -1059,6 +1095,10 @@ static void nowplaying_push(void *arg) {
   free(body);
 }
 
+bool web_server_nowplaying_active(void) {
+  return s_np_playing && playback_control_get_source() != PLAYBACK_SOURCE_NONE;
+}
+
 void web_server_notify_nowplaying(bool playing) {
   s_np_playing = playing;
   // One queued push covers a burst of events (metadata arrives per field)
@@ -1140,7 +1180,7 @@ esp_err_t web_server_start(uint16_t port) {
 #endif
   config.lru_purge_enable = true; // Reclaim stale sockets when all are in use
   config.max_uri_handlers =
-      36; // Room for captive portal + EQ + speedtest + brightness + channel
+      38; // captive portal, EQ, speedtest, brightness, channel, update
 #ifdef DAC_HAS_SUB_OFFSET
   config.max_uri_handlers += 2; // sub level get/post
 #endif
@@ -1188,6 +1228,14 @@ esp_err_t web_server_start(uint16_t port) {
                                     .method = HTTP_GET,
                                     .handler = speedtest_page_handler};
   httpd_register_uri_handler(s_server, &speedtest_page_uri);
+
+  httpd_uri_t update_get_uri = {
+      .uri = "/api/update", .method = HTTP_GET, .handler = update_get_handler};
+  httpd_register_uri_handler(s_server, &update_get_uri);
+  httpd_uri_t update_post_uri = {.uri = "/api/update",
+                                 .method = HTTP_POST,
+                                 .handler = update_post_handler};
+  httpd_register_uri_handler(s_server, &update_post_uri);
 
   httpd_uri_t speedtest_ping_uri = {.uri = "/api/speedtest/ping",
                                     .method = HTTP_GET,

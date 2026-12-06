@@ -19,7 +19,7 @@ This repository has everything to build one: the firmware, the PCB (KiCad), and 
 ## Repository layout
 
 ```
-firmware/            ESP-IDF 5.5 project (PlatformIO), web UI in data/www
+firmware/            ESP-IDF 5.5 project (PlatformIO), web UI in main/www (built into the firmware)
 hardware/as-008/     the board: KiCad project, Gerber zip, BOM, CPL, renders
 hardware/as-008/case/   3D-printable case (STEP + STL)
 docs/                flashing and setup, Spotify, PCM capture API, upstream and licenses
@@ -44,6 +44,8 @@ The board's CH340N has no DTR line, so it cannot enter download mode by itself: 
 | `openplayer` | default firmware: AirPlay + Spotify + Bluetooth |
 | `openplayer-capture` | the above + PCM capture API (development, uses PSRAM) |
 
+**Updates:** once the speaker is on your Wi-Fi it checks for new firmware every few hours and installs it by itself while nothing is playing (Updates card in the web UI; [details](docs/FLASHING.md#automatic-updates)).
+
 Button: short press = play/pause, double press = next track, hold 3 s = Bluetooth pairing (drops the connected phone and waits for a new one).
 
 ## First setup
@@ -52,6 +54,8 @@ Button: short press = play/pause, double press = next track, hold 3 s = Bluetoot
 2. **AirPlay**: pick `openplayer` in Control Center on iPhone/Mac. No account needed.
 3. **Bluetooth**: pick `openplayer` in your phone's Bluetooth list (Just Works pairing; older devices use PIN `0000`).
 4. **Spotify Connect** (off by default, Premium required): in the web UI's Spotify Connect card (`http://<board IP>/#spotify`) turn it on, enter your own Spotify developer app Client ID / Secret and reboot. Spotify may refuse the audio key for some accounts, and enabling it reduces internal RAM, which can make AirPlay connections fail. See [docs/SPOTIFY.md](docs/SPOTIFY.md).
+
+The web UI is at `http://openplayer.local/` on the same Wi-Fi. The number address (for example `192.168.0.42`) is handed out by your router and usually stays the same, but it can change after the router restarts; to pin it, reserve it for the speaker in the router's DHCP settings. Full-screen **Now playing** shows the album cover, looked up by your phone in the open MusicBrainz / Cover Art Archive databases.
 
 Guest networks with client isolation, or routers that block mDNS, hide the device from AirPlay and Spotify.
 

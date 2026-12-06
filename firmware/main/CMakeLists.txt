@@ -36,6 +36,7 @@ set( SRC_FILES
     "network/socket_utils.c"
     "network/web_server.c"
     "network/ota.c"
+    "network/auto_update.c"
     "network/dns_server.c"
     "network/log_stream.c"
     "led.c"
@@ -99,8 +100,10 @@ if(CONFIG_BT_A2DP_ENABLE)
     list(APPEND DEPS bt)
 endif()
 
+# The web UI is part of the firmware image, so an OTA update brings it along.
 idf_component_register(
     SRCS ${SRC_FILES}
     INCLUDE_DIRS ${INC_DIRS}
     PRIV_REQUIRES ${DEPS}
+    EMBED_FILES "www/index.html" "www/logs.html" "www/speedtest.html"
 )

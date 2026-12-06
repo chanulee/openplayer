@@ -28,5 +28,8 @@ void web_server_stop(void);
  */
 void web_server_notify_nowplaying(bool playing);
 
+/** True while a source owns the output and reports that it is playing. */
+bool web_server_nowplaying_active(void);
+
 /** Session tag of /ws/nowplaying clients (log_stream skips them). */
 extern const char web_server_nowplaying_tag;

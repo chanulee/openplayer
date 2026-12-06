@@ -1,6 +1,6 @@
 # Flashing and first setup (AS-008)
 
-The board needs two things: the **firmware** (the app) and the **web UI** (`index.html` etc. on SPIFFS). Without the web UI the Wi-Fi setup page returns 404, so the first install must always write both. All three methods below write both.
+The web UI is built into the firmware (`firmware/main/www`), so one image carries both. The methods below also write the bootloader and partition table on the first install.
 
 ## Entering download mode (all methods)
 
@@ -42,7 +42,16 @@ The merged image fills empty regions with `0xFF`, so **NVS (Wi-Fi, Spotify login
 
 ## Method 3. Web UI OTA (from the second time on, no USB)
 
-Once the board is on your home Wi-Fi, upload `work/flash/openplayer-<ver>-ota.bin` in the firmware update section at `http://<board IP>/`. Settings are kept. OTA replaces only the app, so if you changed the web UI in `firmware/data/www`, use method 1.
+Once the board is on your home Wi-Fi, upload `work/flash/openplayer-<ver>-ota.bin` in the firmware update section at `http://<board IP>/`. Settings are kept, and the web UI is updated along with the firmware. In the web UI this is under **Updates → Install a file by hand**.
+
+## Automatic updates
+
+A board on the internet checks the latest GitHub release of this repository (`CONFIG_OPENPLAYER_UPDATE_REPO`, default `chanulee/openplayer`) about 3 minutes after it comes online and then every 6 hours. A release tagged `fw-v<version>` with an `openplayer-<version>-ota.bin` asset and a higher version than the running one is offered in the **Updates** card. With **Install updates automatically** on (the default), the board installs it once nothing has played for 10 minutes and restarts. **Install now** does it immediately.
+
+- The repository must be public; a private repository answers 404 and the card shows "no public release found".
+- The image is downloaded over HTTPS into PSRAM, checked (image header, SHA-256, project name and version) and only then written to the spare OTA slot.
+- The bootloader keeps the new firmware on trial: if it crashes or resets before it has been online for 90 seconds, the next boot goes back to the previous firmware. This needs the bootloader from firmware 0.3.13 or later, which only a USB flash (method 1 or 2) installs; boards flashed earlier still update, but without the rollback.
+- Publishing a release: bump `firmware/version.txt` on `main`; the GitHub Action builds and publishes `fw-v<version>` with both images.
 
 ## Checking the first boot
 

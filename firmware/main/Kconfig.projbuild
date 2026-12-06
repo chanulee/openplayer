@@ -1,4 +1,12 @@
 menu "Airplay ESP Configuration"
+    config OPENPLAYER_UPDATE_REPO
+        string "GitHub repository for automatic firmware updates (owner/name)"
+        default "chanulee/openplayer"
+        help
+            The board installs openplayer-<version>-ota.bin from the latest
+            release tagged fw-v<version> in this repository. The repository
+            must be public.
+
     config SPOTIFY_ENABLED
         bool "Spotify Connect receiver (cspot)"
         depends on SPIRAM && AUDIO_OUTPUT_I2S && OUTPUT_SAMPLE_RATE_44100

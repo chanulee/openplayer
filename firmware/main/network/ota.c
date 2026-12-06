@@ -15,7 +15,7 @@ static const char *TAG = "ota";
  * Checks: minimum size, magic byte, segment count, and SHA-256 digest
  * (when the image indicates a hash is appended).
  */
-static esp_err_t ota_validate_image(const uint8_t *image, size_t len) {
+esp_err_t ota_validate_image(const uint8_t *image, size_t len) {
   if (len < sizeof(esp_image_header_t)) {
     ESP_LOGE(TAG, "Image too small (%zu bytes)", len);
     return ESP_ERR_INVALID_SIZE;

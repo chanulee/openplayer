@@ -8,7 +8,7 @@ The firmware builds AirPlay and Spotify Connect together. The Spotify path is wi
 - A Spotify Premium account. Linking the device the first time needs the phone/Mac on the same LAN with working mDNS.
 - Your own Spotify developer app Client ID / Client Secret, from the [Spotify Dashboard](https://developer.spotify.com/dashboard). This implementation does not use a user OAuth redirect server.
 
-1. Upload the firmware and SPIFFS with the commands in the README (see [FLASHING.md](FLASHING.md)) and connect to your home Wi-Fi.
+1. Flash the firmware with the commands in the README (see [FLASHING.md](FLASHING.md)) and connect to your home Wi-Fi.
 2. Open the board's web UI at `http://<IP>/` and go to the **Spotify Connect** card (`http://<IP>/spotify` jumps straight to it).
 3. Save the Client ID / Client Secret and reboot the board. The values are stored in NVS and are never returned in GET responses or the settings page. You do not enter an account password.
 4. Pick the board in the Spotify app's device list and play. The default device name is `openplayer`, the same as AirPlay; you can change it in the general settings and reboot.
