@@ -1,0 +1,69 @@
+# Bump firmware/version.txt on main -> build -> GitHub release fw-v<version>
+# with the OTA image and the full browser-flasher image. A version that
+# already has a release is skipped, so other pushes do nothing.
+name: Firmware release
+
+on:
+  push:
+    branches: [main]
+    paths: [firmware/version.txt]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version
+        id: v
+        run: |
+          v=$(tr -d '[:space:]' < firmware/version.txt)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if gh release view "fw-v$v" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - uses: actions/setup-python@v5
+        if: steps.v.outputs.exists != 'true'
+        with:
+          python-version: "3.11"
+
+      - name: Cache PlatformIO
+        if: steps.v.outputs.exists != 'true'
+        uses: actions/cache@v4
+        with:
+          path: work/platformio
+          key: pio-${{ hashFiles('firmware/platformio.ini', 'firmware/dependencies.lock') }}
+
+      - name: Build images
+        if: steps.v.outputs.exists != 'true'
+        run: |
+          python -m venv .venv
+          .venv/bin/pip install -q platformio==6.2.0
+          sh tools/flash.sh --image
+
+      - name: Release
+        if: steps.v.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.v.outputs.version }}
+        run: |
+          gh release create "fw-v$V" \
+            "work/flash/openplayer-$V-ota.bin" "work/flash/openplayer-$V-full.bin" \
+            --target "$GITHUB_SHA" --title "openplayer firmware $V" \
+            --generate-notes --notes "$(cat <<'EOF'
+          ## Install
+          - **openplayer-*-ota.bin**: drag onto Firmware Update in the board's web UI (`http://<board IP>/`). Settings are kept.
+          - **openplayer-*-full.bin**: first install / factory reset. In Chrome open https://espressif.github.io/esptool-js/, hold the button while plugging in USB, flash at address `0x0`. Settings are erased.
+
+          OTA does not update the web UI files (firmware/data/www); for releases that change them use the full image or `sh tools/flash.sh`. Details: docs/FLASHING.md
+
+          Prototype firmware for personal, non-commercial use (LICENSE.md).
+          EOF
+          )"

@@ -1,0 +1,23 @@
+work/
+.venv/
+__pycache__/
+*.wav
+.DS_Store
+# KiCad local state
+*.lck
+*-backups/
+fp-info-cache
+*.silk-backup.kicad_pcb
+silkscreen.json.bak
+# Per-build scratch of make_board.sh: router intermediates, last render set
+hardware/*/reports/krt/
+# Reproducible ngspice inputs/logs; the summary stays in reports/sim.json.
+hardware/*/reports/sim-cases/
+hardware/*/renders/previous/
+hardware/*/.render-bare/
+# KiCad per-user view state
+*.kicad_prl
+# Case designer output and local Python env
+hardware/*/case/out/
+hardware/*/rendering/.venv/
+hardware/*/renders/extra/

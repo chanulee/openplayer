@@ -1,0 +1,41 @@
+#include "board_common.h"
+
+#include "esp_sleep.h"
+
+/**
+ * Weak default implementations of iot_board_*() functions.
+ * Board-specific board.c files override these as needed.
+ */
+
+__attribute__((weak)) esp_err_t iot_board_init(void) {
+  return ESP_OK;
+}
+
+__attribute__((weak)) esp_err_t iot_board_deinit(void) {
+  return ESP_OK;
+}
+
+__attribute__((weak)) bool iot_board_is_init(void) {
+  return false;
+}
+
+__attribute__((weak)) board_res_handle_t iot_board_get_handle(int id) {
+  (void)id;
+  return NULL;
+}
+
+__attribute__((weak)) const char *iot_board_get_info(void) {
+  return "Unknown Board";
+}
+
+// LOVELACE has a hardware power switch, so a long-press only deep-sleeps.
+__attribute__((weak)) void board_power_off(void) {
+  esp_deep_sleep_start();
+}
+
+// Default: no battery monitor. Boards with a battery override this.
+__attribute__((weak)) bool board_battery_read(int *percent, bool *charging) {
+  (void)percent;
+  (void)charging;
+  return false;
+}

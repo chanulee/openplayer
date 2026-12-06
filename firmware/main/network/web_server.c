@@ -1,0 +1,1354 @@
+#include "web_server.h"
+#include "audio_capture.h"
+#ifdef CONFIG_SPOTIFY_ENABLED
+#include "spotify.h"
+#endif
+
+#include "esp_log.h"
+#include "esp_http_server.h"
+#include "esp_system.h"
+#include "cJSON.h"
+#include <ctype.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <dirent.h>
+
+#include "esp_heap_caps.h"
+#include "esp_wifi.h"
+
+#include "settings.h"
+#include "led.h"
+#include "wifi.h"
+#include "ota.h"
+#include "log_stream.h"
+#include "rtsp_server.h"
+#include "audio_output.h"
+#include "freertos/semphr.h"
+#include "playback_control.h"
+#include "rtsp_events.h"
+#ifdef CONFIG_BT_A2DP_ENABLE
+#include "a2dp_sink.h"
+#endif
+#include "esp_app_desc.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+
+
+/* Sub level-trim (2.1 subwoofer) is exposed by both the TAS57xx and TAS58xx
+ * drivers with the same API shape. Map to whichever is configured so the
+ * /api/audio/sub endpoints work regardless of DAC. */
+
+static const char *TAG = "web_server";
+static httpd_handle_t s_server = NULL;
+
+#define SPIFFS_CHUNK_SIZE 1024
+
+static esp_err_t serve_spiffs_file(httpd_req_t *req, const char *path,
+                                   const char *content_type) {
+  FILE *f = fopen(path, "r");
+  if (!f) {
+    ESP_LOGE(TAG, "Failed to open %s", path);
+    httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "File not found");
+    return ESP_FAIL;
+  }
+  httpd_resp_set_type(req, content_type);
+  char buf[SPIFFS_CHUNK_SIZE];
+  size_t n;
+  while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+    if (httpd_resp_send_chunk(req, buf, (ssize_t)n) != ESP_OK) {
+      fclose(f);
+      httpd_resp_send_chunk(req, NULL, 0);
+      return ESP_FAIL;
+    }
+  }
+  fclose(f);
+  httpd_resp_send_chunk(req, NULL, 0);
+  return ESP_OK;
+}
+
+// API handlers
+static esp_err_t root_handler(httpd_req_t *req) {
+  return serve_spiffs_file(req, "/spiffs/www/index.html", "text/html");
+}
+
+static esp_err_t favicon_handler(httpd_req_t *req) {
+  httpd_resp_set_status(req, "204 No Content");
+  httpd_resp_send(req, NULL, 0);
+  return ESP_OK;
+}
+
+static esp_err_t logs_page_handler(httpd_req_t *req) {
+  return serve_spiffs_file(req, "/spiffs/www/logs.html", "text/html");
+}
+
+static esp_err_t speedtest_page_handler(httpd_req_t *req) {
+  return serve_spiffs_file(req, "/spiffs/www/speedtest.html", "text/html");
+}
+
+// Tiny endpoint used by JS for RTT timing. Returns minimal body.
+static esp_err_t speedtest_ping_handler(httpd_req_t *req) {
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  httpd_resp_send(req, "ok", 2);
+  return ESP_OK;
+}
+
+// Streams `bytes` octets of filler data so the browser can measure DL speed.
+// Capped to avoid pathological requests starving audio.
+#define SPEEDTEST_MAX_BYTES ((size_t)16 * 1024 * 1024)
+#define SPEEDTEST_CHUNK     2048
+
+static esp_err_t speedtest_download_handler(httpd_req_t *req) {
+  size_t bytes = (size_t)1024 * 1024;
+  char qbuf[64];
+  if (httpd_req_get_url_query_str(req, qbuf, sizeof(qbuf)) == ESP_OK) {
+    char val[16];
+    if (httpd_query_key_value(qbuf, "bytes", val, sizeof(val)) == ESP_OK) {
+      long v = strtol(val, NULL, 10);
+      if (v > 0) {
+        bytes = (size_t)v;
+      }
+    }
+  }
+  if (bytes > SPEEDTEST_MAX_BYTES) {
+    bytes = SPEEDTEST_MAX_BYTES;
+  }
+
+  // Reuse a single buffer of filler bytes. Static so we don't repeatedly
+  // hammer the heap; content is irrelevant but non-zero to thwart any
+  // compression along the way.
+  static uint8_t filler[SPEEDTEST_CHUNK];
+  static bool filler_init = false;
+  if (!filler_init) {
+    for (size_t i = 0; i < sizeof(filler); i++) {
+      filler[i] = (uint8_t)(i * 37);
+    }
+    filler_init = true;
+  }
+
+  httpd_resp_set_type(req, "application/octet-stream");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+  size_t remaining = bytes;
+  while (remaining > 0) {
+    ssize_t n =
+        remaining < SPEEDTEST_CHUNK ? (ssize_t)remaining : SPEEDTEST_CHUNK;
+    if (httpd_resp_send_chunk(req, (const char *)filler, n) != ESP_OK) {
+      return ESP_FAIL;
+    }
+    remaining -= (size_t)n;
+  }
+  httpd_resp_send_chunk(req, NULL, 0);
+  return ESP_OK;
+}
+
+// Consumes a POST body and reports how many bytes were received.
+static esp_err_t speedtest_upload_handler(httpd_req_t *req) {
+  size_t total = req->content_len;
+  size_t got = 0;
+  uint8_t buf[SPEEDTEST_CHUNK];
+  while (got < total) {
+    size_t want = total - got;
+    if (want > sizeof(buf)) {
+      want = sizeof(buf);
+    }
+    int r = httpd_req_recv(req, (char *)buf, want);
+    if (r <= 0) {
+      if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+        continue;
+      }
+      return ESP_FAIL;
+    }
+    got += (size_t)r;
+  }
+  char reply[64];
+  int n = snprintf(reply, sizeof(reply), "received=%u", (unsigned)got);
+  httpd_resp_set_type(req, "text/plain");
+  httpd_resp_send(req, reply, n);
+  return ESP_OK;
+}
+
+// Captive portal detection handlers
+// These endpoints are requested by various OS to detect captive portals
+static esp_err_t captive_portal_redirect(httpd_req_t *req) {
+  // Redirect to the configuration page
+  httpd_resp_set_status(req, "302 Found");
+  httpd_resp_set_hdr(req, "Location", "http://192.168.4.1/");
+  httpd_resp_send(req, NULL, 0);
+  return ESP_OK;
+}
+
+// Apple devices (iOS/macOS) check these
+static esp_err_t captive_apple_handler(httpd_req_t *req) {
+  // Apple expects specific response, redirect instead
+  return captive_portal_redirect(req);
+}
+
+// Android checks this
+static esp_err_t captive_android_handler(httpd_req_t *req) {
+  // Android expects 204 for no captive portal, anything else triggers portal
+  return captive_portal_redirect(req);
+}
+
+// Windows checks this
+static esp_err_t captive_windows_handler(httpd_req_t *req) {
+  return captive_portal_redirect(req);
+}
+
+static esp_err_t wifi_scan_handler(httpd_req_t *req) {
+  wifi_ap_record_t *ap_list = NULL;
+  uint16_t ap_count = 0;
+
+  cJSON *json = cJSON_CreateObject();
+  esp_err_t err = wifi_scan(&ap_list, &ap_count);
+
+  if (err == ESP_OK && ap_list) {
+    cJSON *networks = cJSON_CreateArray();
+    for (uint16_t i = 0; i < ap_count; i++) {
+      cJSON *net = cJSON_CreateObject();
+      cJSON_AddStringToObject(net, "ssid", (char *)ap_list[i].ssid);
+      cJSON_AddNumberToObject(net, "rssi", ap_list[i].rssi);
+      cJSON_AddNumberToObject(net, "channel", ap_list[i].primary);
+      cJSON_AddItemToArray(networks, net);
+    }
+    cJSON_AddItemToObject(json, "networks", networks);
+    cJSON_AddBoolToObject(json, "success", true);
+    free(ap_list);
+  } else {
+    cJSON_AddBoolToObject(json, "success", false);
+    cJSON_AddStringToObject(json, "error", esp_err_to_name(err));
+  }
+
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+
+  return ESP_OK;
+}
+
+static esp_err_t wifi_status_handler(httpd_req_t *req) {
+  static const char *const states[] = {"idle", "testing", "connected",
+                                       "failed"};
+  wifi_setup_status_t st;
+  wifi_setup_get_status(&st);
+  char name[65];
+  char host[40];
+  settings_get_device_name(name, sizeof(name));
+  settings_device_name_to_hostname(name, host, sizeof(host));
+  for (char *c = host; *c; c++) {
+    *c = (char)tolower((unsigned char)*c);
+  }
+
+  cJSON *json = cJSON_CreateObject();
+  if (!json) {
+    return httpd_resp_send_500(req);
+  }
+  cJSON_AddStringToObject(json, "state", states[st.state]);
+  cJSON_AddStringToObject(json, "ssid", st.ssid);
+  cJSON_AddStringToObject(json, "ip", st.ip);
+  cJSON_AddNumberToObject(json, "reason", st.reason);
+  cJSON_AddStringToObject(json, "hostname", host);
+  char *body = cJSON_PrintUnformatted(json);
+  cJSON_Delete(json);
+  if (!body) {
+    return httpd_resp_send_500(req);
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  esp_err_t err = httpd_resp_sendstr(req, body);
+  free(body);
+  return err;
+}
+
+static esp_err_t wifi_config_handler(httpd_req_t *req) {
+  char content[512];
+  int ret = httpd_req_recv(req, content, sizeof(content) - 1);
+  if (ret <= 0) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+  content[ret] = '\0';
+
+  cJSON *json = cJSON_Parse(content);
+  if (!json) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    return ESP_FAIL;
+  }
+
+  cJSON *ssid_json = cJSON_GetObjectItem(json, "ssid");
+  cJSON *password_json = cJSON_GetObjectItem(json, "password");
+
+  cJSON *response = cJSON_CreateObject();
+  if (ssid_json && cJSON_IsString(ssid_json)) {
+    const char *ssid = cJSON_GetStringValue(ssid_json);
+    const char *password = password_json && cJSON_IsString(password_json)
+                               ? cJSON_GetStringValue(password_json)
+                               : "";
+
+    // Joined and saved in the background; the page polls /api/wifi/status
+    esp_err_t err = wifi_setup_start(ssid, password);
+    if (err == ESP_OK) {
+      cJSON_AddBoolToObject(response, "success", true);
+    } else {
+      cJSON_AddBoolToObject(response, "success", false);
+      cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
+    }
+  } else {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error", "Invalid SSID");
+  }
+
+  char *json_str = cJSON_Print(response);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  cJSON_Delete(response);
+
+  return ESP_OK;
+}
+
+static esp_err_t device_name_handler(httpd_req_t *req) {
+  char content[256];
+  int ret = httpd_req_recv(req, content, sizeof(content) - 1);
+  if (ret <= 0) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+  content[ret] = '\0';
+
+  cJSON *json = cJSON_Parse(content);
+  if (!json) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    return ESP_FAIL;
+  }
+
+  cJSON *name_json = cJSON_GetObjectItem(json, "name");
+  cJSON *response = cJSON_CreateObject();
+
+  if (name_json && cJSON_IsString(name_json)) {
+    const char *name = cJSON_GetStringValue(name_json);
+    esp_err_t err = settings_set_device_name(name);
+    if (err == ESP_OK) {
+      wifi_set_hostname(name);
+      cJSON_AddBoolToObject(response, "success", true);
+    } else {
+      cJSON_AddBoolToObject(response, "success", false);
+      cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
+    }
+  } else {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error", "Invalid name");
+  }
+
+  char *json_str = cJSON_Print(response);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  cJSON_Delete(response);
+
+  return ESP_OK;
+}
+
+static esp_err_t led_brightness_get_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddNumberToObject(json, "brightness", led_get_brightness());
+  cJSON_AddBoolToObject(json, "success", true);
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+static esp_err_t led_brightness_post_handler(httpd_req_t *req) {
+  char content[64];
+  int ret = httpd_req_recv(req, content, sizeof(content) - 1);
+  if (ret <= 0) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+  content[ret] = '\0';
+
+  cJSON *json = cJSON_Parse(content);
+  if (!json) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    return ESP_FAIL;
+  }
+
+  cJSON *response = cJSON_CreateObject();
+  cJSON *val = cJSON_GetObjectItem(json, "brightness");
+  if (val && cJSON_IsNumber(val)) {
+    int b = (int)val->valuedouble;
+    if (b < 0) {
+      b = 0;
+    }
+    if (b > 255) {
+      b = 255;
+    }
+    esp_err_t err = led_set_brightness((uint8_t)b);
+    if (err == ESP_OK) {
+      cJSON_AddBoolToObject(response, "success", true);
+    } else {
+      cJSON_AddBoolToObject(response, "success", false);
+      cJSON_AddStringToObject(response, "error", esp_err_to_name(err));
+    }
+  } else {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error",
+                            "Expected {\"brightness\": 0-255}");
+  }
+
+  char *json_str = cJSON_Print(response);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  cJSON_Delete(response);
+  return ESP_OK;
+}
+
+/* Read a whole request body into a NUL-terminated heap buffer. httpd_req_recv()
+ * can return a short read, so keep going until the declared length arrives. */
+static char *recv_body(httpd_req_t *req, size_t max_len) {
+  int len = req->content_len;
+  if (len <= 0 || (size_t)len > max_len) {
+    return NULL;
+  }
+  char *buf = malloc((size_t)len + 1);
+  if (!buf) {
+    return NULL;
+  }
+  int got = 0;
+  while (got < len) {
+    int r = httpd_req_recv(req, buf + got, (size_t)(len - got));
+    if (r <= 0) {
+      free(buf);
+      return NULL;
+    }
+    got += r;
+  }
+  buf[len] = '\0';
+  return buf;
+}
+
+/* True for a JSON number that is a whole value inside [lo, hi]. */
+static bool json_int_in_range(const cJSON *v, int lo, int hi) {
+  return cJSON_IsNumber(v) && v->valuedouble == (double)v->valueint &&
+         v->valueint >= lo && v->valueint <= hi;
+}
+
+static esp_err_t channel_mode_get_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddNumberToObject(json, "mode", audio_output_get_channel_mode());
+  cJSON_AddBoolToObject(json, "locked", audio_output_channel_mode_locked());
+  cJSON_AddBoolToObject(json, "dsp", audio_output_channel_mode_in_dsp());
+  cJSON_AddBoolToObject(json, "success", true);
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+static esp_err_t channel_mode_post_handler(httpd_req_t *req) {
+  char *content = recv_body(req, 128);
+  if (!content) {
+    httpd_resp_send_500(req);
+    return ESP_FAIL;
+  }
+
+  cJSON *json = cJSON_Parse(content);
+  free(content);
+  if (!json) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    return ESP_FAIL;
+  }
+
+  cJSON *response = cJSON_CreateObject();
+  cJSON *val = cJSON_GetObjectItem(json, "mode");
+  if (json_int_in_range(val, AUDIO_CHANNEL_STEREO, AUDIO_CHANNEL_MONO)) {
+    audio_output_set_channel_mode((audio_channel_mode_t)val->valueint);
+    cJSON_AddBoolToObject(response, "success", true);
+    /* Boards with two amplifiers keep stereo whatever was asked for. */
+    cJSON_AddNumberToObject(response, "mode", audio_output_get_channel_mode());
+    cJSON_AddBoolToObject(response, "locked",
+                          audio_output_channel_mode_locked());
+  } else {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error", "Expected {\"mode\": 0-3}");
+  }
+
+  char *json_str = cJSON_Print(response);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  cJSON_Delete(response);
+  return ESP_OK;
+}
+
+#ifdef DAC_HAS_SUB_OFFSET
+
+static esp_err_t sub_offset_get_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddNumberToObject(json, "offset", dac_get_sub_offset_db());
+  cJSON_AddNumberToObject(json, "min", DAC_SUB_OFFSET_MIN_DB);
+  cJSON_AddNumberToObject(json, "max", DAC_SUB_OFFSET_MAX_DB);
+  cJSON_AddBoolToObject(json, "available", dac_has_sub());
+  cJSON_AddBoolToObject(json, "success", true);
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+static esp_err_t sub_offset_post_handler(httpd_req_t *req) {
+  char *content = recv_body(req, 2048);
+  if (!content) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid body");
+    return ESP_FAIL;
+  }
+
+  cJSON *json = cJSON_Parse(content);
+  free(content);
+  if (!json) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+    return ESP_FAIL;
+  }
+
+  cJSON *response = cJSON_CreateObject();
+  bool handled = false;
+  esp_err_t save_err = ESP_OK;
+
+  cJSON *val = cJSON_GetObjectItem(json, "offset");
+  if (val && cJSON_IsNumber(val)) {
+    float off = (float)val->valuedouble;
+    if (off < DAC_SUB_OFFSET_MIN_DB) {
+      off = DAC_SUB_OFFSET_MIN_DB;
+    }
+    if (off > DAC_SUB_OFFSET_MAX_DB) {
+      off = DAC_SUB_OFFSET_MAX_DB;
+    }
+    dac_set_sub_offset_db(off);
+    settings_set_sub_offset(off);
+    handled = true;
+  }
+
+
+  if (handled && save_err != ESP_OK) {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error", "Applied but could not save");
+  } else if (handled) {
+    cJSON_AddBoolToObject(response, "success", true);
+  } else {
+    cJSON_AddBoolToObject(response, "success", false);
+    cJSON_AddStringToObject(response, "error",
+                            "Expected {\"offset\": dB} or {\"crossover\": Hz}");
+  }
+
+  char *json_str = cJSON_Print(response);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  cJSON_Delete(response);
+  return ESP_OK;
+}
+#endif /* DAC_HAS_SUB_OFFSET */
+
+
+static esp_err_t ota_update_handler(httpd_req_t *req) {
+  if (req->content_len == 0) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "No firmware uploaded");
+    return ESP_FAIL;
+  }
+
+  // Stop AirPlay to free resources during OTA
+  ESP_LOGI(TAG, "Stopping AirPlay for OTA update");
+  rtsp_server_stop();
+
+  esp_err_t err = ota_start_from_http(req);
+
+  if (err != ESP_OK) {
+    esp_err_t restart_err = rtsp_server_start();
+    if (restart_err != ESP_OK) {
+      ESP_LOGE(TAG, "Failed to restart AirPlay after OTA failure: %s",
+               esp_err_to_name(restart_err));
+    }
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                        esp_err_to_name(err));
+    return ESP_FAIL;
+  }
+
+  // Send response before restarting
+  httpd_resp_sendstr(req, "Firmware update complete, rebooting now!\n");
+  vTaskDelay(pdMS_TO_TICKS(500));
+  esp_restart();
+
+  return ESP_OK;
+}
+
+static const char *reset_reason_str(esp_reset_reason_t r) {
+  switch (r) {
+  case ESP_RST_POWERON:
+    return "poweron";
+  case ESP_RST_EXT:
+    return "external";
+  case ESP_RST_SW:
+    return "software";
+  case ESP_RST_PANIC:
+    return "panic";
+  case ESP_RST_INT_WDT:
+    return "int_wdt";
+  case ESP_RST_TASK_WDT:
+    return "task_wdt";
+  case ESP_RST_WDT:
+    return "other_wdt";
+  case ESP_RST_DEEPSLEEP:
+    return "deepsleep";
+  case ESP_RST_BROWNOUT:
+    return "brownout";
+  case ESP_RST_SDIO:
+    return "sdio";
+  default:
+    return "unknown";
+  }
+}
+
+static esp_err_t system_info_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON *info = cJSON_CreateObject();
+
+  char ip_str[16] = {0};
+  char mac_str[18] = {0};
+  char device_name[65] = {0};
+  bool wifi_connected = wifi_is_connected();
+  wifi_get_ip_str(ip_str, sizeof(ip_str));
+  wifi_get_mac_str(mac_str, sizeof(mac_str));
+  settings_get_device_name(device_name, sizeof(device_name));
+
+  cJSON_AddStringToObject(info, "ip", ip_str);
+  cJSON_AddStringToObject(info, "mac", mac_str);
+  cJSON_AddStringToObject(info, "device_name", device_name);
+  cJSON_AddBoolToObject(info, "wifi_connected", wifi_connected);
+  cJSON_AddNumberToObject(info, "free_heap", esp_get_free_heap_size());
+  // Task stacks must come from internal RAM: these decide whether one fits
+  cJSON_AddNumberToObject(info, "internal_free",
+                          heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+  cJSON_AddNumberToObject(
+      info, "internal_largest",
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL));
+  // Stacks need byte-addressable DRAM; INTERNAL alone also counts IRAM
+  cJSON_AddNumberToObject(
+      info, "dram_free",
+      heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  cJSON_AddNumberToObject(
+      info, "dram_largest",
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  static const char *const source_names[] = {"idle", "airplay", "bluetooth",
+                                              "spotify"};
+  playback_source_t source = playback_control_get_source();
+  cJSON_AddStringToObject(info, "source",
+                          (unsigned)source < 4 ? source_names[source] : "idle");
+#ifdef CONFIG_BT_A2DP_ENABLE
+  cJSON_AddBoolToObject(info, "bt_enabled", true);
+  cJSON_AddBoolToObject(info, "bt_connected", bt_a2dp_sink_is_connected());
+  bt_a2dp_stats_t bt;
+  bt_a2dp_sink_stats(&bt);
+  cJSON_AddNumberToObject(info, "bt_sample_rate", bt_a2dp_sink_sample_rate());
+  cJSON_AddNumberToObject(info, "bt_buffer_ms", bt.buffer_ms);
+  cJSON_AddNumberToObject(info, "bt_latency_ms", bt.latency_ms);
+  cJSON_AddNumberToObject(info, "bt_underruns", bt.underruns);
+  cJSON_AddNumberToObject(info, "bt_dropped", bt.dropped);
+#else
+  cJSON_AddBoolToObject(info, "bt_enabled", false);
+#endif
+#ifdef CONFIG_SPOTIFY_ENABLED
+  cJSON_AddBoolToObject(info, "spotify_enabled", true);
+#else
+  cJSON_AddBoolToObject(info, "spotify_enabled", false);
+#endif
+
+  // WiFi link diagnostics (only meaningful when associated as STA)
+  if (wifi_connected) {
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+      char ssid_buf[33];
+      size_t slen = strnlen((const char *)ap.ssid, sizeof(ap.ssid));
+      if (slen > sizeof(ssid_buf) - 1) {
+        slen = sizeof(ssid_buf) - 1;
+      }
+      memcpy(ssid_buf, ap.ssid, slen);
+      ssid_buf[slen] = '\0';
+      char bssid_buf[18];
+      snprintf(bssid_buf, sizeof(bssid_buf), "%02x:%02x:%02x:%02x:%02x:%02x",
+               ap.bssid[0], ap.bssid[1], ap.bssid[2], ap.bssid[3], ap.bssid[4],
+               ap.bssid[5]);
+      const char *phy = "?";
+      if (ap.phy_11n) {
+        phy = "11n";
+      } else if (ap.phy_11g) {
+        phy = "11g";
+      } else if (ap.phy_11b) {
+        phy = "11b";
+      } else if (ap.phy_lr) {
+        phy = "LR";
+      }
+      cJSON_AddStringToObject(info, "wifi_ssid", ssid_buf);
+      cJSON_AddStringToObject(info, "wifi_bssid", bssid_buf);
+      cJSON_AddNumberToObject(info, "wifi_rssi", ap.rssi);
+      cJSON_AddNumberToObject(info, "wifi_channel", ap.primary);
+      cJSON_AddStringToObject(info, "wifi_phy", phy);
+    }
+  }
+  const esp_app_desc_t *app_desc = esp_app_get_description();
+  cJSON_AddStringToObject(info, "firmware_version", app_desc->version);
+  cJSON_AddStringToObject(info, "reset_reason",
+                          reset_reason_str(esp_reset_reason()));
+  cJSON_AddNumberToObject(info, "uptime_s",
+                          (double)(esp_timer_get_time() / 1000000));
+  cJSON_AddBoolToObject(info, "eq_supported", false);
+#ifdef DAC_HAS_SUB_OFFSET
+  cJSON_AddBoolToObject(info, "sub_supported", dac_has_sub());
+#else
+  cJSON_AddBoolToObject(info, "sub_supported", false);
+#endif
+  cJSON_AddBoolToObject(info, "dual_supported", false);
+
+  cJSON_AddItemToObject(json, "info", info);
+  cJSON_AddBoolToObject(json, "success", true);
+
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+
+  return ESP_OK;
+}
+
+static esp_err_t system_restart_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddBoolToObject(json, "success", true);
+
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+
+  ESP_LOGI(TAG, "Restart requested via web interface");
+  vTaskDelay(pdMS_TO_TICKS(500));
+  esp_restart();
+
+  return ESP_OK;
+}
+
+/* ================================================================== */
+/*  SPIFFS File Management API                                         */
+/* ================================================================== */
+
+// Allowed path prefixes for file upload (prevent writes outside SPIFFS)
+static const char *ALLOWED_PREFIXES[] = {"/spiffs/"};
+
+static bool is_path_allowed(const char *path) {
+  for (int i = 0; i < sizeof(ALLOWED_PREFIXES) / sizeof(ALLOWED_PREFIXES[0]);
+       i++) {
+    if (strncmp(path, ALLOWED_PREFIXES[i], strlen(ALLOWED_PREFIXES[i])) == 0) {
+      // Reject path traversal
+      if (strstr(path, "..") != NULL) {
+        return false;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+static esp_err_t fs_upload_handler(httpd_req_t *req) {
+  // Get target path from query string
+  char query[128] = {0};
+  char path[64] = {0};
+
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+      httpd_query_key_value(query, "path", path, sizeof(path)) != ESP_OK) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                        "Missing 'path' query parameter");
+    return ESP_FAIL;
+  }
+
+  if (!is_path_allowed(path)) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
+    return ESP_FAIL;
+  }
+
+  if (req->content_len == 0 || req->content_len > (size_t)(64 * 1024)) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Body required (max 64KB)");
+    return ESP_FAIL;
+  }
+
+  FILE *f = fopen(path, "wb");
+  if (!f) {
+    ESP_LOGE(TAG, "Failed to create %s", path);
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                        "Failed to create file");
+    return ESP_FAIL;
+  }
+
+  char buf[SPIFFS_CHUNK_SIZE];
+  size_t remaining = req->content_len;
+  while (remaining > 0) {
+    size_t to_read = remaining < sizeof(buf) ? remaining : sizeof(buf);
+    int received = httpd_req_recv(req, buf, to_read);
+    if (received <= 0) {
+      fclose(f);
+      remove(path);
+      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                          "Receive failed");
+      return ESP_FAIL;
+    }
+    fwrite(buf, 1, (size_t)received, f);
+    remaining -= (size_t)received;
+  }
+  fclose(f);
+
+  ESP_LOGI(TAG, "Uploaded %u bytes to %s", (unsigned)req->content_len, path);
+
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddBoolToObject(json, "success", true);
+  cJSON_AddNumberToObject(json, "size", (double)req->content_len);
+  cJSON_AddStringToObject(json, "path", path);
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+static esp_err_t fs_delete_handler(httpd_req_t *req) {
+  char query[128] = {0};
+  char path[64] = {0};
+
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
+      httpd_query_key_value(query, "path", path, sizeof(path)) != ESP_OK) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                        "Missing 'path' query parameter");
+    return ESP_FAIL;
+  }
+
+  if (!is_path_allowed(path)) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
+    return ESP_FAIL;
+  }
+
+  cJSON *json = cJSON_CreateObject();
+  if (remove(path) == 0) {
+    ESP_LOGI(TAG, "Deleted %s", path);
+    cJSON_AddBoolToObject(json, "success", true);
+  } else {
+    cJSON_AddBoolToObject(json, "success", false);
+    cJSON_AddStringToObject(json, "error", "File not found");
+  }
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+static esp_err_t fs_list_handler(httpd_req_t *req) {
+  char query[128] = {0};
+  char dir_path[64] = "/spiffs";
+
+  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
+    httpd_query_key_value(query, "dir", dir_path, sizeof(dir_path));
+  }
+
+  if (!is_path_allowed(dir_path) && strcmp(dir_path, "/spiffs") != 0) {
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
+    return ESP_FAIL;
+  }
+
+  DIR *d = opendir(dir_path);
+  cJSON *json = cJSON_CreateObject();
+  cJSON *files = cJSON_CreateArray();
+
+  if (d) {
+    struct dirent *entry;
+    while ((entry = readdir(d)) != NULL) {
+      cJSON *item = cJSON_CreateObject();
+      cJSON_AddStringToObject(item, "name", entry->d_name);
+
+      char full_path[320];
+      snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
+      struct stat st;
+      if (stat(full_path, &st) == 0) {
+        cJSON_AddNumberToObject(item, "size", (double)st.st_size);
+      }
+      cJSON_AddItemToArray(files, item);
+    }
+    closedir(d);
+    cJSON_AddBoolToObject(json, "success", true);
+  } else {
+    cJSON_AddBoolToObject(json, "success", false);
+    cJSON_AddStringToObject(json, "error", "Cannot open directory");
+  }
+
+  cJSON_AddItemToObject(json, "files", files);
+  char *json_str = cJSON_Print(json);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
+  free(json_str);
+  cJSON_Delete(json);
+  return ESP_OK;
+}
+
+/* ================================================================== */
+/*  EQ Page + API  (only when TAS58xx DAC is configured)               */
+/* ================================================================== */
+
+
+/*  Noise: idle DAC mute, Wi-Fi TX cap, timed A/B tests                 */
+
+static esp_err_t noise_get_handler(httpd_req_t *req) {
+  cJSON *json = cJSON_CreateObject();
+  cJSON_AddBoolToObject(json, "idle_mute", audio_output_get_idle_mute());
+  cJSON_AddNumberToObject(json, "wifi_tx_dbm",
+                          settings_get_u8(SETTINGS_KEY_WIFI_TX_DBM, 0));
+  char *body = cJSON_PrintUnformatted(json);
+  cJSON_Delete(json);
+  httpd_resp_set_type(req, "application/json");
+  esp_err_t err = httpd_resp_sendstr(req, body ? body : "{}");
+  free(body);
+  return err;
+}
+
+// {"idle_mute": bool, "wifi_tx_dbm": 0|2..20} saves;
+// {"test": "dac_mute"|"wifi_off", "seconds": 1..60} runs a timed test.
+static esp_err_t noise_post_handler(httpd_req_t *req) {
+  char buf[128];
+  int n = httpd_req_recv(req, buf, sizeof(buf) - 1);
+  if (n <= 0) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Empty body");
+  }
+  buf[n] = '\0';
+  cJSON *json = cJSON_Parse(buf);
+  if (!json) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+  }
+  esp_err_t err = ESP_OK;
+  cJSON *idle = cJSON_GetObjectItem(json, "idle_mute");
+  cJSON *tx = cJSON_GetObjectItem(json, "wifi_tx_dbm");
+  cJSON *test = cJSON_GetObjectItem(json, "test");
+  cJSON *secs = cJSON_GetObjectItem(json, "seconds");
+  int seconds = cJSON_IsNumber(secs) ? secs->valueint : 15;
+  if (cJSON_IsBool(idle)) {
+    audio_output_set_idle_mute(cJSON_IsTrue(idle));
+    err = settings_set_u8(SETTINGS_KEY_DAC_IDLE_MUTE, cJSON_IsTrue(idle));
+  }
+  if (err == ESP_OK && cJSON_IsNumber(tx)) {
+    int dbm = tx->valueint;
+    err = (dbm == 0 || (dbm >= 2 && dbm <= 20))
+              ? wifi_set_tx_power_dbm((uint8_t)dbm)
+              : ESP_ERR_INVALID_ARG;
+    if (err == ESP_OK) {
+      err = settings_set_u8(SETTINGS_KEY_WIFI_TX_DBM, (uint8_t)dbm);
+    }
+  }
+  bool wifi_off = false;
+  if (err == ESP_OK && cJSON_IsString(test)) {
+    if (seconds < 1 || seconds > 60) {
+      err = ESP_ERR_INVALID_ARG;
+    } else if (!strcmp(test->valuestring, "dac_mute")) {
+      audio_output_test_mute((uint32_t)seconds);
+    } else if (!strcmp(test->valuestring, "wifi_off")) {
+      wifi_off = true; // after the reply, or the page never hears back
+    } else {
+      err = ESP_ERR_INVALID_ARG;
+    }
+  }
+  cJSON_Delete(json);
+  if (err != ESP_OK) {
+    return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
+                               esp_err_to_name(err));
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_sendstr(req, "{\"success\":true}");
+  if (wifi_off) {
+    vTaskDelay(pdMS_TO_TICKS(300));
+    wifi_test_off((uint32_t)seconds);
+  }
+  return ESP_OK;
+}
+
+/*  Now playing: last metadata from AirPlay or Bluetooth                */
+/*  GET /api/nowplaying, and pushed on every change to /ws/nowplaying    */
+
+static SemaphoreHandle_t s_np_lock;
+static rtsp_metadata_t s_np;
+static playback_source_t s_np_source = PLAYBACK_SOURCE_NONE;
+static volatile bool s_np_playing;
+static volatile bool s_np_push_queued;
+
+// Marks /ws/nowplaying sessions so log_stream skips them (and we skip its).
+const char web_server_nowplaying_tag = 0;
+
+static char *nowplaying_json(void) {
+  static const char *const names[] = {"idle", "airplay", "bluetooth",
+                                      "spotify"};
+  playback_source_t source = playback_control_get_source();
+  cJSON *json = cJSON_CreateObject();
+  if (!json) {
+    return NULL;
+  }
+  cJSON_AddStringToObject(json, "source",
+                          (unsigned)source < 4 ? names[source] : "idle");
+  cJSON_AddBoolToObject(json, "playing",
+                        source != PLAYBACK_SOURCE_NONE && s_np_playing);
+  xSemaphoreTake(s_np_lock, portMAX_DELAY);
+  // Spotify's track info lives in /api/spotify/status
+  bool match = source != PLAYBACK_SOURCE_NONE && source == s_np_source;
+  cJSON_AddStringToObject(json, "title", match ? s_np.title : "");
+  cJSON_AddStringToObject(json, "artist", match ? s_np.artist : "");
+  cJSON_AddStringToObject(json, "album", match ? s_np.album : "");
+  cJSON_AddNumberToObject(json, "duration_s", match ? s_np.duration_secs : 0);
+  cJSON_AddNumberToObject(json, "position_s", match ? s_np.position_secs : 0);
+  xSemaphoreGive(s_np_lock);
+  char *body = cJSON_PrintUnformatted(json);
+  cJSON_Delete(json);
+  return body;
+}
+
+// Runs on the httpd task (httpd_queue_work), like every other socket write.
+static void nowplaying_push(void *arg) {
+  (void)arg;
+  s_np_push_queued = false;
+  int fds[CONFIG_LWIP_MAX_SOCKETS];
+  size_t count = CONFIG_LWIP_MAX_SOCKETS;
+  if (!s_server || httpd_get_client_list(s_server, &count, fds) != ESP_OK) {
+    return;
+  }
+  char *body = NULL;
+  for (size_t i = 0; i < count; i++) {
+    if (httpd_ws_get_fd_info(s_server, fds[i]) != HTTPD_WS_CLIENT_WEBSOCKET ||
+        httpd_sess_get_ctx(s_server, fds[i]) != &web_server_nowplaying_tag) {
+      continue;
+    }
+    if (!body && !(body = nowplaying_json())) {
+      return;
+    }
+    httpd_ws_frame_t frame = {.type = HTTPD_WS_TYPE_TEXT,
+                              .payload = (uint8_t *)body,
+                              .len = strlen(body)};
+    httpd_ws_send_frame_async(s_server, fds[i], &frame);
+  }
+  free(body);
+}
+
+void web_server_notify_nowplaying(bool playing) {
+  s_np_playing = playing;
+  // One queued push covers a burst of events (metadata arrives per field)
+  if (s_server && !s_np_push_queued) {
+    s_np_push_queued = true;
+    if (httpd_queue_work(s_server, nowplaying_push, NULL) != ESP_OK) {
+      s_np_push_queued = false;
+    }
+  }
+}
+
+// Bluetooth emits metadata only while it owns the output; anything else
+// arriving here is from the AirPlay session.
+static void nowplaying_event(rtsp_event_t event, const rtsp_event_data_t *data,
+                             void *user) {
+  (void)user;
+  if (event != RTSP_EVENT_METADATA || !data || !s_np_lock) {
+    return;
+  }
+  xSemaphoreTake(s_np_lock, portMAX_DELAY);
+  s_np = data->metadata;
+  s_np_source = playback_control_get_source() == PLAYBACK_SOURCE_BLUETOOTH
+                    ? PLAYBACK_SOURCE_BLUETOOTH
+                    : PLAYBACK_SOURCE_AIRPLAY;
+  xSemaphoreGive(s_np_lock);
+  web_server_notify_nowplaying(s_np_playing);
+}
+
+static esp_err_t nowplaying_handler(httpd_req_t *req) {
+  char *body = nowplaying_json();
+  if (!body) {
+    return httpd_resp_send_500(req);
+  }
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  esp_err_t err = httpd_resp_sendstr(req, body);
+  free(body);
+  return err;
+}
+
+static void nowplaying_tag_free(void *ctx) {
+  (void)ctx; // static tag, nothing to free
+}
+
+static esp_err_t ws_nowplaying_handler(httpd_req_t *req) {
+  if (req->method == HTTP_GET) {
+    // Handshake: tag the session and send the current state at once
+    req->sess_ctx = (void *)&web_server_nowplaying_tag;
+    req->free_ctx = nowplaying_tag_free;
+    web_server_notify_nowplaying(s_np_playing);
+    return ESP_OK;
+  }
+  // Receive-only for the page; drain frames (CLOSE etc.) as log_stream does
+  httpd_ws_frame_t frame = {0};
+  if (httpd_ws_recv_frame(req, &frame, 0) == ESP_OK && frame.len > 0 &&
+      frame.len <= 128) {
+    uint8_t buf[128];
+    frame.payload = buf;
+    httpd_ws_recv_frame(req, &frame, sizeof(buf));
+  }
+  return ESP_OK;
+}
+
+esp_err_t web_server_start(uint16_t port) {
+  if (s_server) {
+    ESP_LOGW(TAG, "Web server already running");
+    return ESP_OK;
+  }
+
+  httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+  config.server_port = port;
+#ifdef CONFIG_BT_ENABLED
+  // BT: tighter socket budget. One stays open for /ws/nowplaying while
+  // the page is shown; LWIP has 24, lwIP buffers prefer PSRAM.
+  config.max_open_sockets = 3;
+  config.send_wait_timeout = 10; // BT/WiFi coexistence slows TCP drain
+#else
+  config.max_open_sockets = 3; // Limit to save lwIP socket slots for AirPlay
+#endif
+  config.lru_purge_enable = true; // Reclaim stale sockets when all are in use
+  config.max_uri_handlers =
+      36; // Room for captive portal + EQ + speedtest + brightness + channel
+#ifdef DAC_HAS_SUB_OFFSET
+  config.max_uri_handlers += 2; // sub level get/post
+#endif
+#ifdef CONFIG_AUDIO_CAPTURE_ENABLED
+  config.max_uri_handlers += 3;
+#endif
+#ifdef CONFIG_SPOTIFY_ENABLED
+  config.max_uri_handlers += 7;
+#endif
+  config.max_resp_headers = 8;
+  config.stack_size = 8192;
+
+  esp_err_t err = httpd_start(&s_server, &config);
+  if (err != ESP_OK) {
+    ESP_LOGE(TAG, "Failed to start web server: %s", esp_err_to_name(err));
+    return err;
+  }
+
+#ifdef CONFIG_AUDIO_CAPTURE_ENABLED
+  err = audio_capture_register_http(s_server);
+  if (err != ESP_OK) {
+    httpd_stop(s_server);
+    s_server = NULL;
+    return err;
+  }
+#endif
+#ifdef CONFIG_SPOTIFY_ENABLED
+  err = spotify_register_http(s_server);
+  if (err != ESP_OK) { httpd_stop(s_server); s_server = NULL; return err; }
+#endif
+  // Register handlers
+  httpd_uri_t root_uri = {
+      .uri = "/", .method = HTTP_GET, .handler = root_handler};
+  httpd_register_uri_handler(s_server, &root_uri);
+
+  httpd_uri_t favicon_uri = {
+      .uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_handler};
+  httpd_register_uri_handler(s_server, &favicon_uri);
+
+  httpd_uri_t logs_uri = {
+      .uri = "/logs", .method = HTTP_GET, .handler = logs_page_handler};
+  httpd_register_uri_handler(s_server, &logs_uri);
+
+  httpd_uri_t speedtest_page_uri = {.uri = "/speedtest",
+                                    .method = HTTP_GET,
+                                    .handler = speedtest_page_handler};
+  httpd_register_uri_handler(s_server, &speedtest_page_uri);
+
+  httpd_uri_t speedtest_ping_uri = {.uri = "/api/speedtest/ping",
+                                    .method = HTTP_GET,
+                                    .handler = speedtest_ping_handler};
+  httpd_register_uri_handler(s_server, &speedtest_ping_uri);
+
+  httpd_uri_t speedtest_dl_uri = {.uri = "/api/speedtest/download",
+                                  .method = HTTP_GET,
+                                  .handler = speedtest_download_handler};
+  httpd_register_uri_handler(s_server, &speedtest_dl_uri);
+
+  httpd_uri_t speedtest_ul_uri = {.uri = "/api/speedtest/upload",
+                                  .method = HTTP_POST,
+                                  .handler = speedtest_upload_handler};
+  httpd_register_uri_handler(s_server, &speedtest_ul_uri);
+
+  httpd_uri_t wifi_scan_uri = {.uri = "/api/wifi/scan",
+                               .method = HTTP_GET,
+                               .handler = wifi_scan_handler};
+  httpd_register_uri_handler(s_server, &wifi_scan_uri);
+
+  httpd_uri_t wifi_config_uri = {.uri = "/api/wifi/config",
+                                 .method = HTTP_POST,
+                                 .handler = wifi_config_handler};
+  httpd_register_uri_handler(s_server, &wifi_config_uri);
+
+  if (!s_np_lock) {
+    s_np_lock = xSemaphoreCreateMutex();
+    rtsp_events_register(nowplaying_event, NULL);
+  }
+  httpd_uri_t noise_get_uri = {.uri = "/api/noise",
+                               .method = HTTP_GET,
+                               .handler = noise_get_handler};
+  httpd_register_uri_handler(s_server, &noise_get_uri);
+  httpd_uri_t noise_post_uri = {.uri = "/api/noise",
+                                .method = HTTP_POST,
+                                .handler = noise_post_handler};
+  httpd_register_uri_handler(s_server, &noise_post_uri);
+
+  httpd_uri_t nowplaying_uri = {.uri = "/api/nowplaying",
+                                .method = HTTP_GET,
+                                .handler = nowplaying_handler};
+  httpd_register_uri_handler(s_server, &nowplaying_uri);
+  httpd_uri_t ws_nowplaying_uri = {.uri = "/ws/nowplaying",
+                                   .method = HTTP_GET,
+                                   .handler = ws_nowplaying_handler,
+                                   .is_websocket = true};
+  httpd_register_uri_handler(s_server, &ws_nowplaying_uri);
+
+  httpd_uri_t wifi_status_uri = {.uri = "/api/wifi/status",
+                                 .method = HTTP_GET,
+                                 .handler = wifi_status_handler};
+  httpd_register_uri_handler(s_server, &wifi_status_uri);
+
+  httpd_uri_t device_name_uri = {.uri = "/api/device/name",
+                                 .method = HTTP_POST,
+                                 .handler = device_name_handler};
+  httpd_register_uri_handler(s_server, &device_name_uri);
+
+  httpd_uri_t led_brightness_get_uri = {.uri = "/api/led/brightness",
+                                        .method = HTTP_GET,
+                                        .handler = led_brightness_get_handler};
+  httpd_register_uri_handler(s_server, &led_brightness_get_uri);
+
+  httpd_uri_t led_brightness_post_uri = {.uri = "/api/led/brightness",
+                                         .method = HTTP_POST,
+                                         .handler =
+                                             led_brightness_post_handler};
+  httpd_register_uri_handler(s_server, &led_brightness_post_uri);
+
+  httpd_uri_t channel_mode_get_uri = {.uri = "/api/audio/channel",
+                                      .method = HTTP_GET,
+                                      .handler = channel_mode_get_handler};
+  httpd_register_uri_handler(s_server, &channel_mode_get_uri);
+
+  httpd_uri_t channel_mode_post_uri = {.uri = "/api/audio/channel",
+                                       .method = HTTP_POST,
+                                       .handler = channel_mode_post_handler};
+  httpd_register_uri_handler(s_server, &channel_mode_post_uri);
+
+#ifdef DAC_HAS_SUB_OFFSET
+  httpd_uri_t sub_offset_get_uri = {.uri = "/api/audio/sub",
+                                    .method = HTTP_GET,
+                                    .handler = sub_offset_get_handler};
+  httpd_register_uri_handler(s_server, &sub_offset_get_uri);
+
+  httpd_uri_t sub_offset_post_uri = {.uri = "/api/audio/sub",
+                                     .method = HTTP_POST,
+                                     .handler = sub_offset_post_handler};
+  httpd_register_uri_handler(s_server, &sub_offset_post_uri);
+#endif
+
+
+  httpd_uri_t ota_uri = {.uri = "/api/ota/update",
+                         .method = HTTP_POST,
+                         .handler = ota_update_handler};
+  httpd_register_uri_handler(s_server, &ota_uri);
+
+  httpd_uri_t system_info_uri = {.uri = "/api/system/info",
+                                 .method = HTTP_GET,
+                                 .handler = system_info_handler};
+  httpd_register_uri_handler(s_server, &system_info_uri);
+
+  httpd_uri_t system_restart_uri = {.uri = "/api/system/restart",
+                                    .method = HTTP_POST,
+                                    .handler = system_restart_handler};
+  httpd_register_uri_handler(s_server, &system_restart_uri);
+
+  // File management API
+  httpd_uri_t fs_upload_uri = {.uri = "/api/fs/upload",
+                               .method = HTTP_POST,
+                               .handler = fs_upload_handler};
+  httpd_register_uri_handler(s_server, &fs_upload_uri);
+
+  httpd_uri_t fs_delete_uri = {.uri = "/api/fs/delete",
+                               .method = HTTP_POST,
+                               .handler = fs_delete_handler};
+  httpd_register_uri_handler(s_server, &fs_delete_uri);
+
+  httpd_uri_t fs_list_uri = {
+      .uri = "/api/fs/list", .method = HTTP_GET, .handler = fs_list_handler};
+  httpd_register_uri_handler(s_server, &fs_list_uri);
+
+  // Captive portal detection endpoints
+  // Apple iOS/macOS
+  httpd_uri_t apple_captive1 = {.uri = "/hotspot-detect.html",
+                                .method = HTTP_GET,
+                                .handler = captive_apple_handler};
+  httpd_register_uri_handler(s_server, &apple_captive1);
+
+  httpd_uri_t apple_captive2 = {.uri = "/library/test/success.html",
+                                .method = HTTP_GET,
+                                .handler = captive_apple_handler};
+  httpd_register_uri_handler(s_server, &apple_captive2);
+
+  // Android
+  httpd_uri_t android_captive = {.uri = "/generate_204",
+                                 .method = HTTP_GET,
+                                 .handler = captive_android_handler};
+  httpd_register_uri_handler(s_server, &android_captive);
+
+  // Windows
+  httpd_uri_t windows_captive = {.uri = "/connecttest.txt",
+                                 .method = HTTP_GET,
+                                 .handler = captive_windows_handler};
+  httpd_register_uri_handler(s_server, &windows_captive);
+  windows_captive.uri = "/redirect";
+  httpd_register_uri_handler(s_server, &windows_captive);
+
+
+  log_stream_register(s_server);
+
+  ESP_LOGI(TAG, "Web server started on port %d with captive portal support",
+           port);
+  return ESP_OK;
+}
+
+void web_server_stop(void) {
+  if (s_server) {
+    httpd_stop(s_server);
+    s_server = NULL;
+    ESP_LOGI(TAG, "Web server stopped");
+  }
+}
