@@ -96,8 +96,8 @@ Host tests cover output ownership switching between AirPlay/Spotify/Bluetooth, P
 
 ## License
 
-- **Hardware** (board and case in `hardware/`): [CERN-OHL-S-2.0](hardware/LICENSE). Modify, make and share it; changed designs you distribute must stay open under the same licence.
-- **Code written for openplayer** (web UI, automatic updates, cover art, memory guard, source switching, PCM FIFO/capture, tools and tests): [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.md). Free for personal study, hobby projects and schools or other non-profit organisations; no commercial use. Keep the copyright notice: `Required Notice: Copyright Chanwoo Lee (https://github.com/chanulee/openplayer)`.
+- **Hardware** (board and case in `hardware/`): [CC BY-NC-SA 4.0](hardware/LICENSE). Make, modify and share it for non-commercial use with credit to Lovelace Inc.; changed designs you share must use the same licence. Commercial use needs permission.
+- **Code written for openplayer** (web UI, automatic updates, cover art, memory guard, source switching, PCM FIFO/capture, tools and tests): [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.md). Free for personal study, hobby projects and schools or other non-profit organisations; no commercial use. Keep the copyright notice: `Required Notice: Copyright Lovelace Inc. (https://lovelace-research.com)`.
 - **Firmware as a whole**: a combination of code under different licenses. **The AirPlay base is licensed for non-commercial use only**, and cspot (Spotify) is GPLv3. You may build and use it for yourself; you may not sell it without permission from the rights holders.
 
 See [LICENSE.md](LICENSE.md) and [docs/UPSTREAM.md](docs/UPSTREAM.md).

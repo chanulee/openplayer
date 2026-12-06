@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Copyright (c) 2026 Chanwoo Lee
+# Copyright (c) 2026 Lovelace Inc.
 """Arm the receiver, wait for PCM, and download a short WAV clip."""
 import argparse
 import json

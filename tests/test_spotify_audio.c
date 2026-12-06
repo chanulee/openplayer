@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Copyright (c) 2026 Chanwoo Lee
+// Copyright (c) 2026 Lovelace Inc.
 #include "spotify_audio.h"
 #include "spotify.h"
 #include "rtsp_events.h"

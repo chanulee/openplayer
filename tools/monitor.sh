@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Copyright (c) 2026 Chanwoo Lee
+# Copyright (c) 2026 Lovelace Inc.
 # Open the openplayer serial log (115200 bps). Ctrl+C to quit.
 #
 #   sh tools/monitor.sh

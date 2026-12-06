@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Copyright (c) 2026 Chanwoo Lee
+// Copyright (c) 2026 Lovelace Inc.
 #include "pcm_fifo.h"
 #include <assert.h>
 #include <stdio.h>

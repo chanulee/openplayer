@@ -96,8 +96,8 @@ sh tools/test_host.sh
 
 ## 라이선스
 
-- **하드웨어**(`hardware/`의 보드와 케이스): [CERN-OHL-S-2.0](hardware/LICENSE). 고치고, 만들고, 공유할 수 있습니다. 수정한 설계를 배포하면 같은 라이선스로 공개해야 합니다.
-- **openplayer를 위해 새로 쓴 코드**(웹 UI, 자동 업데이트, 커버, 메모리 감시, 소스 전환, PCM FIFO/녹음, 도구와 테스트): [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.md). 개인 공부, 취미, 학교나 비영리 기관에서는 무료로 쓸 수 있고 상업적 사용은 안 됩니다. 저작권 표시를 남겨야 합니다: `Required Notice: Copyright Chanwoo Lee (https://github.com/chanulee/openplayer)`.
+- **하드웨어**(`hardware/`의 보드와 케이스): [CC BY-NC-SA 4.0](hardware/LICENSE). Lovelace Inc.를 표시하면 비상업 목적으로 만들고, 고치고, 공유할 수 있습니다. 고친 설계를 공유할 때는 같은 라이선스를 써야 하고, 상업적으로 쓰려면 허락이 필요합니다.
+- **openplayer를 위해 새로 쓴 코드**(웹 UI, 자동 업데이트, 커버, 메모리 감시, 소스 전환, PCM FIFO/녹음, 도구와 테스트): [PolyForm Noncommercial 1.0.0](LICENSES/PolyForm-Noncommercial-1.0.0.md). 개인 공부, 취미, 학교나 비영리 기관에서는 무료로 쓸 수 있고 상업적 사용은 안 됩니다. 저작권 표시를 남겨야 합니다: `Required Notice: Copyright Lovelace Inc. (https://lovelace-research.com)`.
 - **펌웨어 전체**: 라이선스가 서로 다른 코드가 섞여 있습니다. **AirPlay 기반 코드는 비상업적 사용만 허용**하고, cspot(Spotify)은 GPLv3입니다. 직접 만들어 쓰는 것은 괜찮지만, 권리자의 허가 없이 판매할 수는 없습니다.
 
 [LICENSE.md](LICENSE.md)와 [docs/UPSTREAM.md](docs/UPSTREAM.md)를 보세요.

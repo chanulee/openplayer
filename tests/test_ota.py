@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-# Copyright (c) 2026 Chanwoo Lee
+# Copyright (c) 2026 Lovelace Inc.
 """Exercise the OTA handler without ESP32 hardware."""
 import ast
 import json
