@@ -20,11 +20,10 @@
 
 ```
 firmware/               ESP-IDF 5.5 프로젝트(PlatformIO), 웹 UI는 data/www
-hardware/as-008/        보드: KiCad 파일, 생성 스크립트, release/에 Gerber·BOM·CPL
-hardware/as-008/case/   파라미터로 조절하는 3D 프린팅 케이스 (STEP/STL 내보내기)
-hardware/as-008/stand/  보드만 세워 두는 간단한 스탠드
+hardware/as-008/        보드: KiCad 프로젝트, Gerber zip, BOM, CPL, 렌더 이미지
+hardware/as-008/case/   3D 프린팅 케이스 (STEP + STL)
 docs/                   설치와 설정, Spotify, PCM 캡처 API, 기반 코드와 라이선스 (영어)
-tests/, tools/          호스트 테스트, 플래시·모니터 스크립트, WAV 캡처, 실크 편집기
+tests/, tools/          호스트 테스트, 플래시·모니터 스크립트, WAV 캡처
 ```
 
 ## 빌드와 플래시
@@ -52,7 +51,7 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 1. 처음 켜면 `openplayer-Setup` Wi-Fi에 접속해 `http://192.168.4.1/`을 엽니다. 집의 **2.4 GHz** Wi-Fi를 입력하면 화면에 결과가 나옵니다. 성공하면 설정용 Wi-Fi는 2분 뒤 꺼지고, 이후 웹 UI는 집 Wi-Fi에서 `http://openplayer.local/`(또는 화면에 나온 IP)로 엽니다.
 2. **AirPlay**: iPhone/Mac 제어 센터에서 `openplayer`를 고릅니다. 계정이 필요 없습니다.
 3. **Bluetooth**: 휴대폰 Bluetooth 목록에서 `openplayer`를 고릅니다(Just Works 페어링, 구형 기기는 PIN `0000`).
-4. **Spotify Connect** (기본 꺼짐, Premium 필요): `http://<보드 IP>/spotify`에서 켜고, 본인의 Spotify 개발자 앱 Client ID / Secret을 넣은 뒤 재부팅합니다. 계정에 따라 Spotify가 오디오 키를 거부할 수 있고, 켜 두면 내부 RAM이 줄어 AirPlay 연결이 실패할 수 있습니다. [docs/SPOTIFY.md](docs/SPOTIFY.md)
+4. **Spotify Connect** (기본 꺼짐, Premium 필요): 웹 UI의 Spotify Connect 카드(`http://<보드 IP>/#spotify`)에서 켜고, 본인의 Spotify 개발자 앱 Client ID / Secret을 넣은 뒤 재부팅합니다. 계정에 따라 Spotify가 오디오 키를 거부할 수 있고, 켜 두면 내부 RAM이 줄어 AirPlay 연결이 실패할 수 있습니다. [docs/SPOTIFY.md](docs/SPOTIFY.md)
 
 게스트 네트워크의 기기 격리나 mDNS 차단이 있으면 AirPlay·Spotify에서 기기가 보이지 않습니다.
 
@@ -65,13 +64,13 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 
 ## 보드
 
-[hardware/as-008](hardware/as-008/README.md)은 KiCad 10과 Python 스크립트로 생성합니다(`make_board.sh`: 계획 → 배치 → 생성 → 라우팅 → DRC/ERC → 감사 → release). `release/`와 `lovelace-as-008-revA-release.zip`에 JLCPCB 조립 주문용 Gerber, 드릴, BOM, 부품 좌표 파일이 있습니다. 주문과 첫 보드 확인 순서는 [BRINGUP.md](hardware/as-008/BRINGUP.md)에 있습니다.
+[hardware/as-008](hardware/as-008/README.md)에 KiCad 10 프로젝트, Gerber·드릴 zip, JLCPCB 조립 주문용 BOM과 부품 좌표 파일이 있습니다. 주문과 첫 보드 확인 순서는 [BRINGUP.md](hardware/as-008/BRINGUP.md)에 있습니다.
 
 펌웨어가 쓰는 핀(PCB로 고정): I2S BCK GPIO21, DIN GPIO19, LRCK GPIO18, DAC 소프트 뮤트(XSMT, LOW = 뮤트) GPIO22, 상태 LED GPIO23, 버튼 GPIO0(다운로드 스트랩 겸용).
 
 ## 케이스
 
-[hardware/as-008/case](hardware/as-008/case/README.md)는 정확한 CAD 형상(OpenCascade B-rep)으로 만드는 케이스입니다. 브라우저 슬라이더로 조절하고 FDM 프린터용 STEP/STL을 내보냅니다. 버튼 캡은 상판과 한 번에 출력되고, M2 나사와 너트 4개로 닫습니다.
+[hardware/as-008/case](hardware/as-008/case/README.md)에 FDM 프린터로 뽑는 두 조각 케이스의 STEP·STL 파일이 있습니다. 버튼 캡은 상판과 한 번에 출력되고, M2 나사와 너트 4개로 닫습니다.
 
 ## 테스트
 
@@ -79,7 +78,7 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 sh tools/test_host.sh
 ```
 
-호스트 테스트는 AirPlay/Spotify/Bluetooth 사이의 출력 전환, PCM FIFO 경계, 캡처와 44.1/48 kHz 전환, Spotify 폼 파싱, WAV 저장, 실크 편집기, JLC 주문 검사를 확인합니다. DAC 없이 음질을 보려면 `openplayer-capture` 빌드에서 출력 PCM을 WAV로 받을 수 있습니다: `python3 tools/capture.py http://<보드 IP> --seconds 3 -o capture.wav` ([캡처 API](docs/CAPTURE_API.md)는 인증이 없으니 믿을 수 있는 로컬 네트워크에서만 쓰세요).
+호스트 테스트는 AirPlay/Spotify/Bluetooth 사이의 출력 전환, PCM FIFO 경계, 캡처와 44.1/48 kHz 전환, Spotify 폼 파싱, WAV 저장, OTA 업로드 처리를 확인합니다. DAC 없이 음질을 보려면 `openplayer-capture` 빌드에서 출력 PCM을 WAV로 받을 수 있습니다: `python3 tools/capture.py http://<보드 IP> --seconds 3 -o capture.wav` ([캡처 API](docs/CAPTURE_API.md)는 인증이 없으니 믿을 수 있는 로컬 네트워크에서만 쓰세요).
 
 ## 상태
 
@@ -89,4 +88,7 @@ sh tools/test_host.sh
 
 ## 라이선스
 
-라이선스가 서로 다른 코드가 섞여 있습니다. **AirPlay 기반 펌웨어는 비상업적 사용만 허용**하고, cspot(Spotify)은 GPLv3입니다. 직접 만들어 쓰는 것은 괜찮지만, 권리자의 허가 없이 판매할 수는 없습니다. [LICENSE.md](LICENSE.md)와 [docs/UPSTREAM.md](docs/UPSTREAM.md)를 보세요.
+- **하드웨어**(`hardware/`의 보드와 케이스): [CERN-OHL-S-2.0](hardware/LICENSE). 고치고, 만들고, 공유할 수 있습니다. 수정한 설계를 배포하면 같은 라이선스로 공개해야 합니다.
+- **펌웨어**: 라이선스가 서로 다른 코드가 섞여 있습니다. **AirPlay 기반 코드는 비상업적 사용만 허용**하고, cspot(Spotify)은 GPLv3입니다. 직접 만들어 쓰는 것은 괜찮지만, 권리자의 허가 없이 판매할 수는 없습니다.
+
+[LICENSE.md](LICENSE.md)와 [docs/UPSTREAM.md](docs/UPSTREAM.md)를 보세요.

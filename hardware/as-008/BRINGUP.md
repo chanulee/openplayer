@@ -1,13 +1,13 @@
 # AS-008 rev A ordering and first-board bring-up
 
-Nothing has been verified on real hardware yet. The values below are expectations from datasheets; write measured values next to them to close the open items one by one.
+Only a few items have been checked on a real board so far (see Status in the root README). The values below are expectations from datasheets; write measured values next to them to close the open items one by one.
 
 ## 1. JLCPCB order
 
-1. Run `./make_board.sh`. If it passes end to end, `lovelace-as-008-revA-release.zip` (Gerbers, drill), `bom.csv` and `cpl.csv` are current. The script stops partway on DRC/ERC violations, JLC part check failures, audit failures, stock lookup failures, missing parts, or stock under 100 (or under the quantity needed for one board).
+1. The order files are in this folder: `lovelace-as-008-revA-release.zip` (Gerbers, drill), `bom.csv` and `cpl.csv`.
 2. PCB: 4 layers, 1.6 mm, 37 × 41 mm. No impedance control needed (USB 2.0 Full Speed and a few mm of I2S).
 3. PCBA: top side only. The bottom has no parts, only 11 test pads (not in the BOM or CPL).
-4. **Check orientation in the placement preview.** `cpl.csv` holds rotations and origins recalculated by `jlc_check.py` against JLC footprints. Using KiCad values as-is would rotate these parts:
+4. **Check orientation in the placement preview.** `cpl.csv` holds rotations and origins recalculated against JLC footprints. Using KiCad values as-is would rotate these parts:
 
    | Part | KiCad rotation | CPL (JLC) rotation | What to check |
    |---|---:|---:|---|
@@ -21,8 +21,8 @@ Nothing has been verified on real hardware yet. The values below are expectation
 
    For J2 (AUX jack), check position rather than rotation. The two locating pins under the jack must sit over the two board holes. `cpl.csv` is pin-referenced, and pin-to-hole clearance is only 0.125 mm.
 
-   In `renders/latest/assembly-top.png` the red dot is pin 1, K is the cathode, and + is the tantalum +. If anything differs from the preview, fix the rotation on the order page or ask for a JLC engineer check.
-5. There are 19 Extended parts (a loading fee per type). `jlc_check.py` re-queries stock on every run. In a re-check passed on by the user, all 32 types were in stock, the lowest being PCM5102A at 2,705. A lookup is not a reservation, so re-check stock on the order page right before payment, including the order quantity and assembly attrition.
+   In [`images/assembly-top.png`](images/assembly-top.png) the red dot is pin 1, K is the cathode, and + is the tantalum +. If anything differs from the preview, fix the rotation on the order page or ask for a JLC engineer check.
+5. There are 19 Extended parts (a loading fee per type). A lookup is not a reservation, so re-check stock on the order page right before payment, including the order quantity and assembly attrition.
 6. **Specify assembly rails (process edges) on the left and right only, at least 5 mm wide, separated by mouse bites** ([JLC rail guide](https://jlcpcb.com/help/article/how-to-add-edge-rails-fiducials-for-pcb-assembly-order)). Parts are close to the right edge, so also check the break-off tabs against them. At the top the module antenna extends 6.2 mm past the board; at the bottom J2 extends about 2.3 mm (per drawing: 0.25 mm body front + 2.0 mm nozzle) and J1 0.5 mm. Top and bottom rails would overlap parts. Set rail positions on the order page or ask for a JLC engineer check.
 
 ## 2. On arrival, before power
@@ -103,9 +103,9 @@ R15 5.1k sets the current limit to 0.65 A (0.56 A minimum). The load calculated 
 
 **Verdict**
 - Pass: ① boots normally with `poweron` every time. In ②–⑥ uptime is not interrupted and the reset reason does not change.
-- Fail: if `brownout` or any unexpected reset appears even once, record the scenario and first fit 1 nF at the empty C26 land (0402, top right of U6). The ITIMER capacitor sets how long short peaks between ILIM and 2 × ILIM pass without current limiting (U6 is current-limiting, not a breaker). From datasheet values (1.8 µA discharge, 1.51 V threshold), 1 nF is about 0.8 ms and 10 nF about 8 ms. If unchanged, go to 10 nF, then change R15 to 4.3k (0402, 1%) (current limit 0.78 A, 0.66–0.89 A). Re-test the modified board in the same scenarios, and in the next rev change the R15 value in `plan_pcb.py` and the expected value in `pinout_check.py` together.
+- Fail: if `brownout` or any unexpected reset appears even once, record the scenario and first fit 1 nF at the empty C26 land (0402, top right of U6). The ITIMER capacitor sets how long short peaks between ILIM and 2 × ILIM pass without current limiting (U6 is current-limiting, not a breaker). From datasheet values (1.8 µA discharge, 1.51 V threshold), 1 nF is about 0.8 ms and 10 nF about 8 ms. If unchanged, go to 10 nF, then change R15 to 4.3k (0402, 1%) (current limit 0.78 A, 0.66–0.89 A). Re-test the modified board in the same scenarios, and change R15 in the schematic for the next revision.
 - With an oscilloscope, probe the 5V and 3V3 pads together to see the depth of the sag. Trigger on 5V falling at 4.6 V.
 
 ## Bottom test pads
 
-Shown with names in `renders/latest/bare-bottom.png`: VBUS, 5V, 5VD (+5V_DAC), 3V3 (+3V3_D), 3V3A, GND, GND2, TX, RX (ESP32-side UART0), EN (short to GND to reset), IO0 (short to GND for the download-mode condition). XSMT has no room on the bottom, so measure it at the top-side R10 pad.
+Shown with names in [`images/bare-bottom.png`](images/bare-bottom.png): VBUS, 5V, 5VD (+5V_DAC), 3V3 (+3V3_D), 3V3A, GND, GND2, TX, RX (ESP32-side UART0), EN (short to GND to reset), IO0 (short to GND for the download-mode condition). XSMT has no room on the bottom, so measure it at the top-side R10 pad.

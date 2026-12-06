@@ -9,7 +9,7 @@ The firmware builds AirPlay and Spotify Connect together. The Spotify path is wi
 - Your own Spotify developer app Client ID / Client Secret, from the [Spotify Dashboard](https://developer.spotify.com/dashboard). This implementation does not use a user OAuth redirect server.
 
 1. Upload the firmware and SPIFFS with the commands in the README (see [FLASHING.md](FLASHING.md)) and connect to your home Wi-Fi.
-2. Open `http://<IP>/spotify` on the board. The general settings page also links to it.
+2. Open the board's web UI at `http://<IP>/` and go to the **Spotify Connect** card (`http://<IP>/spotify` jumps straight to it).
 3. Save the Client ID / Client Secret and reboot the board. The values are stored in NVS and are never returned in GET responses or the settings page. You do not enter an account password.
 4. Pick the board in the Spotify app's device list and play. The default device name is `openplayer`, the same as AirPlay; you can change it in the general settings and reboot.
 5. To check without a DAC, run `python3 tools/capture.py http://<IP> --seconds 3 -o spotify.wav` and start Spotify playback. If playback is already running before the command, capture starts with the next PCM.
@@ -34,7 +34,7 @@ Track start notifications are sent when PCM leaves the output FIFO. This differs
 
 | Path | Function |
 |---|---|
-| `GET /spotify` | Settings page |
+| `GET /spotify` | Redirects to the Spotify Connect card of the main web UI (`/#spotify`) |
 | `GET /spotify_info?action=getInfo` | Spotify Zeroconf device info |
 | `POST /spotify_info` | Form-encoded `addUser` request from the Spotify app |
 | `POST /api/spotify/config` | Saves `client_id`, `client_secret` form fields; applied after reboot |

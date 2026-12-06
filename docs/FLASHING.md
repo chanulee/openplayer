@@ -65,11 +65,11 @@ In the 115200 bps log, look for these in order: PSRAM 8 MB, flash 8 MB, `Mute GP
    - **If only `openplayer.local` fails but the IP works**, your router/ISP DNS is answering `.local` names with a public IP instead. AirPlay and Spotify discovery are not affected. Bookmark the IP from the success page, and register the board's MAC for a DHCP static lease (address reservation) on the router so the IP does not change. To check: `dscacheutil -q host -a name openplayer.local`
 2. **AirPlay**: pick `openplayer` in Control Center on iPhone/Mac. No separate account or token is needed.
 3. **Bluetooth**: `openplayer` in the phone's Bluetooth list. To pair another phone, hold the button for 3 s.
-4. **Spotify Connect** (Premium required, **off by default** since 0.3.9): at `http://<board IP>/spotify` press **Enable Spotify Connect** -> reboot, then do the steps below. Playback may be blocked depending on the account, and leaving it on can make AirPlay connections fail (see "Known risks" below).
+4. **Spotify Connect** (Premium required, **off by default** since 0.3.9): in the **Spotify Connect** card of the web UI (`http://<board IP>/#spotify`) turn on **Enabled** -> reboot, then do the steps below. Playback may be blocked depending on the account, and leaving it on can make AirPlay connections fail (see "Known risks" below).
    1. Create an app at <https://developer.spotify.com/dashboard> (API: Web API; the Redirect URI is not used, so any value such as `http://127.0.0.1:8888/callback`) and copy the Client ID / Client Secret.
-   2. Save both values at `http://<board IP>/spotify` and reboot the board.
+   2. Save both values in the same card and reboot the board.
    3. Spotify app -> device picker -> `openplayer` -> play. The app then hands the account login to the board (you never enter a password on the board).
-   4. Check `state` and `last_error` in the status JSON on the same `/spotify` page (table below).
+   4. Check the state shown in the Spotify Connect card (hover it for `last_error`), or `state` and `last_error` in `GET /api/spotify/status` (table below).
 
 ## Reading the LED
 
@@ -115,6 +115,6 @@ The board uses three kinds of authentication with Spotify.
 
 **Measured 2026-11-11 (AS-008, firmware 0.3.7):** up to 0.3.6, login (stage 1) was rejected with `BadCredentials (12)`. In 0.3.7, which replaced the very old client version cspot sent (`0x10800000000`) and `OS_UNKNOWN` with the same values as librespot 0.8 (`124200290`, `LINUX/X86`), login succeeded. Track playback, however, was blocked at stage 3 with `Spotify refused the audio key (code 0001)`. This appears to be a Spotify-side restriction on the user's account and cannot be fixed in firmware.
 
-**Leaving Spotify on can make AirPlay fail.** While a Spotify session is connected, free internal DRAM drops to about 14 KB (largest block about 10 KB), so the AirPlay connection task (8 KB stack) cannot be created (`rtsp_server: Failed to create client task`). If your account cannot play, press **Disable Spotify Connect** at `/spotify` and reboot. That turns off both discovery and the session, leaving only AirPlay and Bluetooth.
+**Leaving Spotify on can make AirPlay fail.** While a Spotify session is connected, free internal DRAM drops to about 14 KB (largest block about 10 KB), so the AirPlay connection task (8 KB stack) cannot be created (`rtsp_server: Failed to create client task`). If your account cannot play, turn off **Enabled** in the Spotify Connect card and reboot. That turns off both discovery and the session, leaving only AirPlay and Bluetooth.
 
 Before 0.3.2, a failure at stage 2 (wrong Secret, no internet) threw an uncaught exception and the board kept rebooting. Since 0.3.2 it logs the error and retries after 30 s.

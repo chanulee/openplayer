@@ -445,16 +445,12 @@ static esp_err_t forget_handler(httpd_req_t *r) {
     xSemaphoreGive(player->wake);
     return send_json(r, "{\"accepted\":true}");
 }
+// The Spotify settings live in the main web UI; old links and bookmarks land there.
 static esp_err_t page_handler(httpd_req_t *r) {
-    static const char page[]=R"HTML(<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Spotify Connect</title>
-<style>body{font:16px system-ui;max-width:600px;margin:40px auto;padding:20px}input,button{padding:10px;margin:8px 0;width:100%;box-sizing:border-box}pre{white-space:pre-wrap}</style>
-<h1>Spotify Connect</h1><p>Spotify 개발자 앱의 Client ID와 Secret을 저장하세요. 저장된 값은 이 화면에 다시 표시하지 않습니다.</p>
-<form id="config"><label>Client ID<input name="client_id" maxlength="32" required autocomplete="off"></label><label>Client Secret<input name="client_secret" type="password" maxlength="32" required autocomplete="off"></label><button>저장</button></form>
-<p id="message"></p><button id="toggle">Spotify Connect 끄기/켜기</button><button id="forget">연결된 Spotify 계정 잊기</button><pre id="status"></pre><p><a href="/">기기 설정</a></p>
-<script>const msg=document.querySelector('#message');document.querySelector('#config').onsubmit=async e=>{e.preventDefault();try{let r=await fetch('/api/spotify/config',{method:'POST',body:new URLSearchParams(new FormData(e.target))});if(!r.ok)throw Error(await r.text());e.target.reset();msg.textContent='저장되었습니다. 설정 변경 후 보드를 재부팅하세요.'}catch(e){msg.textContent=e.message}};let enabled=true;document.querySelector('#toggle').onclick=async()=>{let r=await fetch('/api/spotify/enabled',{method:'POST',body:new URLSearchParams({enabled:enabled?'0':'1'})});msg.textContent=r.ok?(enabled?'Spotify Connect를 껐습니다':'Spotify Connect를 켰습니다')+'. 보드를 재부팅하면 적용됩니다.':'변경 실패'};document.querySelector('#forget').onclick=async()=>{let r=await fetch('/api/spotify/forget',{method:'POST'});msg.textContent=r.ok?'계정 연결 해제 요청 완료. Spotify 앱에서 다시 선택하세요.':'연결 해제 실패'};async function status(){try{let r=await fetch('/api/spotify/status');let d=await r.json();enabled=d.enabled;document.querySelector('#toggle').textContent=d.enabled?'Spotify Connect 끄기':'Spotify Connect 켜기';document.querySelector('#status').textContent=JSON.stringify(d,null,2)}catch(e){msg.textContent='기기에 연결할 수 없습니다.'}}status();setInterval(status,2000);</script>)HTML";
-    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    httpd_resp_set_status(r, "302 Found");
+    httpd_resp_set_hdr(r, "Location", "/#spotify");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
-    return httpd_resp_send(r, page, sizeof(page)-1);
+    return httpd_resp_send(r, nullptr, 0);
 }
 extern "C" esp_err_t spotify_init(const char *name, const spotify_callbacks_t *callbacks) {
     if (player) return ESP_OK;

@@ -1,165 +1,105 @@
-<!DOCTYPE html><html><head>
-<meta charset='UTF-8'>
-<meta name='viewport' content='width=device-width,initial-scale=1'>
-<title>WiFi Speedtest</title>
+<!DOCTYPE html><html lang="en"><head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>openplayer · Speed test</title>
 <style>
-*{box-sizing:border-box;margin:0;padding:0}
-body{font-family:-apple-system,system-ui,sans-serif;background:linear-gradient(135deg,#1a1a2e,#16213e);min-height:100vh;padding:20px;color:#fff}
-.wrap{max-width:560px;margin:0 auto}
-h1{font-size:24px;margin-bottom:8px}
-.sub{color:#888;font-size:13px;margin-bottom:20px}
-.card{background:rgba(255,255,255,0.05);border-radius:12px;padding:18px;margin-bottom:14px;border:1px solid rgba(255,255,255,0.1)}
-.card h2{font-size:15px;color:#e94560;margin-bottom:12px}
-.row{display:flex;justify-content:space-between;align-items:center;padding:6px 0;font-size:13px}
-.row .lbl{color:#888}
-.row .val{font-weight:600;font-family:ui-monospace,monospace}
-.btn{padding:10px 16px;border:none;border-radius:8px;font-size:14px;font-weight:500;cursor:pointer;background:#e94560;color:#fff;width:100%;margin-top:10px}
-.btn:disabled{opacity:0.5;cursor:not-allowed}
-.btn.sec{background:rgba(255,255,255,0.1)}
-select,input{width:100%;padding:10px;background:rgba(0,0,0,0.3);border:1px solid rgba(255,255,255,0.1);border-radius:6px;color:#fff;font-size:13px;margin-bottom:8px}
-.bar{height:6px;background:rgba(0,0,0,0.3);border-radius:3px;overflow:hidden;margin-top:8px}
-.bar>div{height:100%;background:#e94560;width:0%;transition:width 0.1s}
-.big{font-size:28px;font-weight:700;color:#e94560}
-.unit{font-size:14px;color:#888;margin-left:4px}
-.log{font-family:ui-monospace,monospace;font-size:11px;color:#888;max-height:140px;overflow-y:auto;padding:8px;background:rgba(0,0,0,0.3);border-radius:6px;white-space:pre-wrap}
-a{color:#e94560}
+:root{--bg:#e8e8e6;--card:#f4f4f2;--tile:#e6e6e3;--tile2:#d9d9d5;--line:#d2d2ce;--text:#111;--dim:#6d6d69;--inv:#f4f4f2;--accent:#38a3e8;
+--hatch:#0000001f;--sans:"Helvetica Neue",Helvetica,"Inter","Segoe UI",Arial,system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#131313;--card:#1d1d1c;--tile:#282827;--tile2:#343432;--line:#333331;--text:#f1f1ee;
+--dim:#9c9c97;--inv:#131313;--accent:#5fb9f4;--hatch:#ffffff24}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.45 var(--sans);background:var(--bg);color:var(--text);-webkit-font-smoothing:antialiased}
+header{display:flex;align-items:center;gap:12px;padding:26px 20px 10px;max-width:720px;margin:auto}
+h1,h2,.big{font-size:24px;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin:0}
+.sub,.kv span:first-child,.unit{color:var(--dim);font-size:13px}
+main{display:grid;gap:10px;padding:10px 20px 40px;max-width:720px;margin:auto}
+.card{background:var(--card);border-radius:20px;padding:22px}
+.head{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:14px}
+.kv{display:flex;justify-content:space-between;padding:8px 0;border-top:1px solid var(--line)}.kv:first-of-type{border-top:0}
+.kv span:last-child{font-variant-numeric:tabular-nums}
+.meter{background-color:var(--tile);background-image:repeating-linear-gradient(135deg,var(--hatch) 0 1.5px,transparent 1.5px 6px);
+border-radius:14px;padding:16px;margin-bottom:10px}
+.bar{height:10px;border-radius:99px;background:var(--tile2);overflow:hidden;margin-top:12px}.bar i{display:block;height:100%;width:0;background:var(--accent)}
+button,select,a.btn{background:var(--tile);color:var(--text);border:0;border-radius:99px;padding:8px 16px;font:inherit;cursor:pointer;text-decoration:none}
+button:hover:not(:disabled),a.btn:hover{background:var(--tile2)}button.primary{background:var(--text);color:var(--inv)}
+button:disabled{opacity:.5;cursor:default}
+.ctl{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+#out{font:12px/1.6 ui-monospace,Menlo,monospace;color:var(--dim);white-space:pre-wrap;max-height:160px;overflow-y:auto;margin:0}
 </style></head><body>
-<div class='wrap'>
-<h1>WiFi Speedtest</h1>
-<p class='sub'>Measure latency and throughput between this browser and the device.</p>
-
-<div class='card'>
-<h2>Ping (RTT)</h2>
-<div class='row'><span class='lbl'>Samples</span><span class='val' id='p-n'>0</span></div>
-<div class='row'><span class='lbl'>Min</span><span class='val' id='p-min'>—</span></div>
-<div class='row'><span class='lbl'>Avg</span><span class='val' id='p-avg'>—</span></div>
-<div class='row'><span class='lbl'>Max</span><span class='val' id='p-max'>—</span></div>
-<div class='row'><span class='lbl'>Jitter (stdev)</span><span class='val' id='p-jit'>—</span></div>
-<button class='btn' id='b-ping' onclick='runPing()'>Run 20 Pings</button>
-</div>
-
-<div class='card'>
-<h2>Download (device → browser)</h2>
-<div style='text-align:center;padding:10px 0'><span class='big' id='dl-mbps'>0.00</span><span class='unit'>Mbit/s</span></div>
-<div class='row'><span class='lbl'>Bytes</span><span class='val' id='dl-bytes'>—</span></div>
-<div class='row'><span class='lbl'>Elapsed</span><span class='val' id='dl-time'>—</span></div>
-<div class='bar'><div id='dl-bar'></div></div>
-<label style='font-size:12px;color:#888;margin-top:10px;display:block'>Payload size</label>
-<select id='dl-size'>
-  <option value='262144'>256 KB</option>
-  <option value='1048576' selected>1 MB</option>
-  <option value='4194304'>4 MB</option>
-  <option value='8388608'>8 MB</option>
-</select>
-<button class='btn' id='b-dl' onclick='runDownload()'>Start Download Test</button>
-</div>
-
-<div class='card'>
-<h2>Upload (browser → device)</h2>
-<div style='text-align:center;padding:10px 0'><span class='big' id='ul-mbps'>0.00</span><span class='unit'>Mbit/s</span></div>
-<div class='row'><span class='lbl'>Bytes</span><span class='val' id='ul-bytes'>—</span></div>
-<div class='row'><span class='lbl'>Elapsed</span><span class='val' id='ul-time'>—</span></div>
-<div class='bar'><div id='ul-bar'></div></div>
-<label style='font-size:12px;color:#888;margin-top:10px;display:block'>Payload size</label>
-<select id='ul-size'>
-  <option value='262144'>256 KB</option>
-  <option value='1048576' selected>1 MB</option>
-  <option value='4194304'>4 MB</option>
-</select>
-<button class='btn' id='b-ul' onclick='runUpload()'>Start Upload Test</button>
-</div>
-
-<div class='card'>
-<h2>Log</h2>
-<div class='log' id='log'></div>
-</div>
-
-<p style='text-align:center;margin-top:10px'><a href='/'>← Back to main</a></p>
-</div>
-
+<header><a class="btn" href="/" data-t="back">← Back</a><div><h1 data-t="title">Speed test</h1><div class="sub" data-t="sub">Latency and throughput between this browser and the board.</div></div></header>
+<main>
+<section class="card">
+  <div class="head"><h2 data-t="ping_h">Ping</h2><button class="primary" id="b-ping" data-t="ping_go">Run 20 pings</button></div>
+  <div class="kv"><span data-t="n">Samples</span><span id="p-n">0</span></div>
+  <div class="kv"><span data-t="min">Min</span><span id="p-min">—</span></div>
+  <div class="kv"><span data-t="avg">Average</span><span id="p-avg">—</span></div>
+  <div class="kv"><span data-t="max">Max</span><span id="p-max">—</span></div>
+  <div class="kv"><span data-t="jit">Jitter (std. dev.)</span><span id="p-jit">—</span></div>
+</section>
+<section class="card">
+  <div class="head"><h2 data-t="dl_h">Download (board → browser)</h2></div>
+  <div class="meter"><span class="big" id="dl-mbps">0.00</span> <span class="unit">Mbit/s</span><div class="bar"><i id="dl-bar"></i></div></div>
+  <div class="kv"><span data-t="bytes">Bytes</span><span id="dl-bytes">—</span></div>
+  <div class="kv"><span data-t="time">Elapsed</span><span id="dl-time">—</span></div>
+  <div class="ctl"><select id="dl-size"><option value="262144">256 KB</option><option value="1048576" selected>1 MB</option><option value="4194304">4 MB</option><option value="8388608">8 MB</option></select>
+  <button class="primary" id="b-dl" data-t="start">Start</button></div>
+</section>
+<section class="card">
+  <div class="head"><h2 data-t="ul_h">Upload (browser → board)</h2></div>
+  <div class="meter"><span class="big" id="ul-mbps">0.00</span> <span class="unit">Mbit/s</span><div class="bar"><i id="ul-bar"></i></div></div>
+  <div class="kv"><span data-t="bytes">Bytes</span><span id="ul-bytes">—</span></div>
+  <div class="kv"><span data-t="time">Elapsed</span><span id="ul-time">—</span></div>
+  <div class="ctl"><select id="ul-size"><option value="262144">256 KB</option><option value="1048576" selected>1 MB</option><option value="4194304">4 MB</option></select>
+  <button class="primary" id="b-ul" data-t="start">Start</button></div>
+</section>
+<section class="card"><div class="head"><h2 data-t="log_h">Log</h2></div><pre id="out"></pre></section>
+</main>
 <script>
-const $ = id => document.getElementById(id);
-function log(s){const l=$('log');l.textContent+=s+'\n';l.scrollTop=l.scrollHeight;}
+var T={en:{back:'← Back',title:'Speed test',sub:'Latency and throughput between this browser and the board.',ping_h:'Ping',ping_go:'Run 20 pings',
+n:'Samples',min:'Min',avg:'Average',max:'Max',jit:'Jitter (std. dev.)',dl_h:'Download (board → browser)',ul_h:'Upload (browser → board)',
+bytes:'Bytes',time:'Elapsed',start:'Start',log_h:'Log'},
+ko:{back:'← 돌아가기',title:'속도 측정',sub:'이 브라우저와 보드 사이의 지연과 전송 속도를 잽니다.',ping_h:'핑',ping_go:'핑 20회',
+n:'횟수',min:'최소',avg:'평균',max:'최대',jit:'지터 (표준편차)',dl_h:'다운로드 (보드 → 브라우저)',ul_h:'업로드 (브라우저 → 보드)',
+bytes:'크기',time:'걸린 시간',start:'시작',log_h:'기록'}};
+var L=localStorage.getItem('lang')||((navigator.language||'').slice(0,2)==='ko'?'ko':'en');
+document.documentElement.lang=L;
+document.querySelectorAll('[data-t]').forEach(function(e){e.textContent=T[L][e.dataset.t];});
+const $=id=>document.getElementById(id);
+function log(s){const l=$('out');l.textContent+=s+'\n';l.scrollTop=l.scrollHeight;}
 function fmtBytes(n){if(n>=1048576)return (n/1048576).toFixed(2)+' MB';if(n>=1024)return (n/1024).toFixed(1)+' KB';return n+' B';}
-function fmtMs(ms){return ms.toFixed(2)+' ms';}
-
-async function runPing(){
-  const btn=$('b-ping');btn.disabled=true;
-  const N=20;const samples=[];
-  $('p-n').textContent='0';
-  for(let i=0;i<N;i++){
-    const t0=performance.now();
-    try{
-      await fetch('/api/speedtest/ping?'+Math.random(),{cache:'no-store'});
-      const dt=performance.now()-t0;
-      samples.push(dt);
-      $('p-n').textContent=samples.length;
-    }catch(e){log('ping err: '+e);break;}
-    await new Promise(r=>setTimeout(r,50));
-  }
-  if(samples.length){
-    const mn=Math.min(...samples),mx=Math.max(...samples);
-    const avg=samples.reduce((a,b)=>a+b,0)/samples.length;
-    const v=samples.reduce((a,b)=>a+(b-avg)*(b-avg),0)/samples.length;
-    const sd=Math.sqrt(v);
-    $('p-min').textContent=fmtMs(mn);
-    $('p-max').textContent=fmtMs(mx);
-    $('p-avg').textContent=fmtMs(avg);
-    $('p-jit').textContent=fmtMs(sd);
-    log(`ping n=${samples.length} min=${mn.toFixed(2)} avg=${avg.toFixed(2)} max=${mx.toFixed(2)} sd=${sd.toFixed(2)} ms`);
-  }
-  btn.disabled=false;
-}
-
-async function runDownload(){
-  const btn=$('b-dl');btn.disabled=true;
-  const bytes=parseInt($('dl-size').value);
-  $('dl-bytes').textContent=fmtBytes(bytes);
-  $('dl-mbps').textContent='0.00';
-  $('dl-bar').style.width='0%';
+const ms=v=>v.toFixed(2)+' ms';
+$('b-ping').onclick=async function(){this.disabled=true;const s=[];$('p-n').textContent='0';
+  for(let i=0;i<20;i++){const t0=performance.now();
+    try{await fetch('/api/speedtest/ping?'+Math.random(),{cache:'no-store'});s.push(performance.now()-t0);$('p-n').textContent=s.length;}
+    catch(e){log('ping error: '+e);break;}
+    await new Promise(r=>setTimeout(r,50));}
+  if(s.length){const mn=Math.min(...s),mx=Math.max(...s),avg=s.reduce((a,b)=>a+b,0)/s.length;
+    const sd=Math.sqrt(s.reduce((a,b)=>a+(b-avg)*(b-avg),0)/s.length);
+    $('p-min').textContent=ms(mn);$('p-max').textContent=ms(mx);$('p-avg').textContent=ms(avg);$('p-jit').textContent=ms(sd);
+    log(`ping n=${s.length} min=${mn.toFixed(2)} avg=${avg.toFixed(2)} max=${mx.toFixed(2)} sd=${sd.toFixed(2)} ms`);}
+  this.disabled=false;};
+$('b-dl').onclick=async function(){this.disabled=true;const bytes=parseInt($('dl-size').value);
+  $('dl-bytes').textContent=fmtBytes(bytes);$('dl-mbps').textContent='0.00';$('dl-bar').style.width='0%';
   const t0=performance.now();
-  try{
-    const resp=await fetch('/api/speedtest/download?bytes='+bytes+'&_='+Math.random(),{cache:'no-store'});
-    if(!resp.ok){throw new Error('HTTP '+resp.status);}
-    const reader=resp.body.getReader();
-    let got=0;
-    while(true){
-      const {done,value}=await reader.read();
-      if(done)break;
-      got+=value.length;
-      $('dl-bar').style.width=(100*got/bytes).toFixed(1)+'%';
-      const dt=(performance.now()-t0)/1000;
-      if(dt>0)$('dl-mbps').textContent=((got*8/1e6)/dt).toFixed(2);
-    }
-    const dt=(performance.now()-t0)/1000;
-    $('dl-time').textContent=(dt*1000).toFixed(0)+' ms';
+  try{const r=await fetch('/api/speedtest/download?bytes='+bytes+'&_='+Math.random(),{cache:'no-store'});
+    if(!r.ok)throw new Error('HTTP '+r.status);const rd=r.body.getReader();let got=0;
+    while(true){const {done,value}=await rd.read();if(done)break;got+=value.length;
+      $('dl-bar').style.width=(100*got/bytes).toFixed(1)+'%';const dt=(performance.now()-t0)/1000;
+      if(dt>0)$('dl-mbps').textContent=((got*8/1e6)/dt).toFixed(2);}
+    const dt=(performance.now()-t0)/1000;$('dl-time').textContent=(dt*1000).toFixed(0)+' ms';
     $('dl-mbps').textContent=((got*8/1e6)/dt).toFixed(2);
-    log(`download ${fmtBytes(got)} in ${(dt*1000).toFixed(0)} ms = ${((got*8/1e6)/dt).toFixed(2)} Mbit/s`);
-  }catch(e){log('dl err: '+e.message);}
-  btn.disabled=false;
-}
-
-async function runUpload(){
-  const btn=$('b-ul');btn.disabled=true;
-  const bytes=parseInt($('ul-size').value);
-  $('ul-bytes').textContent=fmtBytes(bytes);
-  $('ul-mbps').textContent='0.00';
-  $('ul-bar').style.width='0%';
-  // Pre-build payload (random data, in 64KB chunks to limit memory spike)
-  const payload=new Uint8Array(bytes);
-  for(let i=0;i<bytes;i+=4){payload[i]=(i*73)&0xff;}
+    log(`download ${fmtBytes(got)} in ${(dt*1000).toFixed(0)} ms = ${((got*8/1e6)/dt).toFixed(2)} Mbit/s`);}
+  catch(e){log('download error: '+e.message);}
+  this.disabled=false;};
+$('b-ul').onclick=async function(){this.disabled=true;const bytes=parseInt($('ul-size').value);
+  $('ul-bytes').textContent=fmtBytes(bytes);$('ul-mbps').textContent='0.00';$('ul-bar').style.width='0%';
+  const payload=new Uint8Array(bytes);for(let i=0;i<bytes;i+=4)payload[i]=(i*73)&0xff;
   const t0=performance.now();
-  try{
-    const resp=await fetch('/api/speedtest/upload',{method:'POST',body:payload,headers:{'Content-Type':'application/octet-stream'}});
-    if(!resp.ok){throw new Error('HTTP '+resp.status);}
-    const dt=(performance.now()-t0)/1000;
-    const txt=await resp.text();
-    $('ul-bar').style.width='100%';
-    $('ul-time').textContent=(dt*1000).toFixed(0)+' ms';
-    $('ul-mbps').textContent=((bytes*8/1e6)/dt).toFixed(2);
-    log(`upload ${fmtBytes(bytes)} in ${(dt*1000).toFixed(0)} ms = ${((bytes*8/1e6)/dt).toFixed(2)} Mbit/s (server: ${txt.trim()})`);
-  }catch(e){log('ul err: '+e.message);}
-  btn.disabled=false;
-}
-</script>
-</body></html>
+  try{const r=await fetch('/api/speedtest/upload',{method:'POST',body:payload,headers:{'Content-Type':'application/octet-stream'}});
+    if(!r.ok)throw new Error('HTTP '+r.status);const dt=(performance.now()-t0)/1000,txt=await r.text();
+    $('ul-bar').style.width='100%';$('ul-time').textContent=(dt*1000).toFixed(0)+' ms';$('ul-mbps').textContent=((bytes*8/1e6)/dt).toFixed(2);
+    log(`upload ${fmtBytes(bytes)} in ${(dt*1000).toFixed(0)} ms = ${((bytes*8/1e6)/dt).toFixed(2)} Mbit/s (board: ${txt.trim()})`);}
+  catch(e){log('upload error: '+e.message);}
+  this.disabled=false;};
+</script></body></html>
