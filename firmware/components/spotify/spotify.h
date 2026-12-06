@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Chanwoo Lee
 #pragma once
 #include "esp_http_server.h"
 #include <stdbool.h>

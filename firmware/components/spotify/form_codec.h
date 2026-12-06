@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Chanwoo Lee
 #pragma once
 #include <map>
 #include <string>

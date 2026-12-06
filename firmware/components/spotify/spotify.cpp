@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 Chanwoo Lee
 #include "spotify.h"
 #include "cJSON.h"
 #include "form_codec.h"

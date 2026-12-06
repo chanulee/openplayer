@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Chanwoo Lee
 # Build and flash openplayer firmware + web UI in one step.
 #
 #   sh tools/flash.sh            build, then flash (keeps Wi-Fi/Spotify settings)

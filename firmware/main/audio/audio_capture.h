@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Chanwoo Lee
 #pragma once
 #include "sdkconfig.h"
 #ifdef CONFIG_AUDIO_CAPTURE_ENABLED

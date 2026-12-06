@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 Chanwoo Lee
 set -eu
 cd "$(dirname "$0")/.."
 build_dir=$(mktemp -d)

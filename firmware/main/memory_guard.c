@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Chanwoo Lee
 #include "memory_guard.h"
 
 #include "auto_update.h"

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Chanwoo Lee
 #include "pcm_capture.h"
 #include <string.h>
 void pcm_capture_reset(pcm_capture_t *c, void *data, size_t capacity) {

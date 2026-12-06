@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// Copyright (c) 2026 Chanwoo Lee
 #include "pcm_fifo.h"
 #include <string.h>
 void pcm_fifo_init(pcm_fifo_t *f, void *data, size_t capacity) {
