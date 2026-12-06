@@ -30,6 +30,9 @@ esp_err_t auto_update_install_now(void);
 /** Turn automatic installation on or off (saved in NVS). */
 esp_err_t auto_update_set_enabled(bool enabled);
 
+/** True while a check, download or install is running. */
+bool auto_update_busy(void);
+
 /** Status for /api/update: adds fields to obj. */
 void auto_update_status_json(cJSON *obj);
 

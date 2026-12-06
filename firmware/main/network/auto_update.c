@@ -55,6 +55,8 @@ static esp_timer_handle_t s_timer;
 static volatile bool s_busy;
 static bool s_enabled = true;
 static state_t s_state = ST_IDLE;
+
+bool auto_update_busy(void) { return s_busy; }
 static char s_latest[24];
 static char s_url[512];
 static char s_error[96];

@@ -43,6 +43,8 @@ set( SRC_FILES
     "buttons.c"
     "playback_control.c"
     "audio/audio_source.c"
+    "audio/cover_art.c"
+    "memory_guard.c"
     "audio/pcm_fifo.c"
     "dacp_client.c"
 )

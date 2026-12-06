@@ -1,5 +1,7 @@
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "lwip/apps/netbiosns.h"
+#include "lwip/tcpip.h"
 #include "mdns.h"
 #include <stdio.h>
 #include <string.h>
@@ -11,6 +13,20 @@
 #include "settings.h"
 
 static const char *TAG = "mdns_airplay";
+
+// NetBIOS name, so Windows also finds the speaker at http://<hostname>/
+// when .local does not resolve. At most 15 characters.
+static char s_netbios_name[16];
+
+static void netbios_start(void *arg) {
+  (void)arg;
+  static bool started;
+  if (!started) {
+    netbiosns_init();
+    started = true;
+  }
+  netbiosns_set_name(s_netbios_name);
+}
 
 // Longest single DNS label (RFC 1035). The mDNS component caps names at
 // MDNS_NAME_MAX_LEN, which is never smaller than this.
@@ -93,6 +109,8 @@ void mdns_airplay_init(void) {
     ESP_LOGI(TAG, "mDNS hostname: %s.local (device name: %s)", hostname,
              device_name);
   }
+  snprintf(s_netbios_name, sizeof(s_netbios_name), "%.15s", hostname);
+  tcpip_callback(netbios_start, NULL);
 
 #ifndef CONFIG_AIRPLAY_FORCE_V1
   // ========================================

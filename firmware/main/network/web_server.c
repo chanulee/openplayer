@@ -23,6 +23,7 @@
 #include "wifi.h"
 #include "ota.h"
 #include "auto_update.h"
+#include "memory_guard.h"
 #include "log_stream.h"
 #include "rtsp_server.h"
 #include "audio_output.h"
@@ -31,6 +32,7 @@
 #include "rtsp_events.h"
 #ifdef CONFIG_BT_A2DP_ENABLE
 #include "a2dp_sink.h"
+#include "cover_art.h"
 #endif
 #include "esp_app_desc.h"
 #include "esp_timer.h"
@@ -693,6 +695,7 @@ static esp_err_t system_info_handler(httpd_req_t *req) {
   cJSON_AddNumberToObject(
       info, "dram_largest",
       heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+  memory_guard_status_json(info);
   static const char *const source_names[] = {"idle", "airplay", "bluetooth",
                                               "spotify"};
   playback_source_t source = playback_control_get_source();
@@ -1061,9 +1064,14 @@ static char *nowplaying_json(void) {
   cJSON_AddStringToObject(json, "title", match ? s_np.title : "");
   cJSON_AddStringToObject(json, "artist", match ? s_np.artist : "");
   cJSON_AddStringToObject(json, "album", match ? s_np.album : "");
+  cJSON_AddStringToObject(json, "genre", match ? s_np.genre : "");
   cJSON_AddNumberToObject(json, "duration_s", match ? s_np.duration_secs : 0);
   cJSON_AddNumberToObject(json, "position_s", match ? s_np.position_secs : 0);
   xSemaphoreGive(s_np_lock);
+  // Cover sent by the phone (Bluetooth): /api/cover?v=<cover>. 0 = none.
+  cJSON_AddNumberToObject(
+      json, "cover",
+      source == PLAYBACK_SOURCE_BLUETOOTH ? cover_art_version() : 0);
   char *body = cJSON_PrintUnformatted(json);
   cJSON_Delete(json);
   return body;
@@ -1139,6 +1147,24 @@ static esp_err_t nowplaying_handler(httpd_req_t *req) {
   return err;
 }
 
+static esp_err_t cover_handler(httpd_req_t *req) {
+  size_t len = 0;
+  uint8_t *img = playback_control_get_source() == PLAYBACK_SOURCE_BLUETOOTH
+                     ? cover_art_copy(&len, NULL)
+                     : NULL;
+  if (!img) {
+    httpd_resp_set_status(req, "404 Not Found");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, NULL, 0);
+  }
+  httpd_resp_set_type(req, img[0] == 0x89 ? "image/png" : "image/jpeg");
+  // The URL carries the version, so a cached copy is always the right one.
+  httpd_resp_set_hdr(req, "Cache-Control", "max-age=86400");
+  esp_err_t err = httpd_resp_send(req, (const char *)img, (ssize_t)len);
+  heap_caps_free(img);
+  return err;
+}
+
 static void nowplaying_tag_free(void *ctx) {
   (void)ctx; // static tag, nothing to free
 }
@@ -1180,7 +1206,7 @@ esp_err_t web_server_start(uint16_t port) {
 #endif
   config.lru_purge_enable = true; // Reclaim stale sockets when all are in use
   config.max_uri_handlers =
-      38; // captive portal, EQ, speedtest, brightness, channel, update
+      39; // captive portal, EQ, speedtest, brightness, channel, update, cover
 #ifdef DAC_HAS_SUB_OFFSET
   config.max_uri_handlers += 2; // sub level get/post
 #endif
@@ -1279,6 +1305,9 @@ esp_err_t web_server_start(uint16_t port) {
                                 .method = HTTP_GET,
                                 .handler = nowplaying_handler};
   httpd_register_uri_handler(s_server, &nowplaying_uri);
+  httpd_uri_t cover_uri = {
+      .uri = "/api/cover", .method = HTTP_GET, .handler = cover_handler};
+  httpd_register_uri_handler(s_server, &cover_uri);
   httpd_uri_t ws_nowplaying_uri = {.uri = "/ws/nowplaying",
                                    .method = HTTP_GET,
                                    .handler = ws_nowplaying_handler,

@@ -16,6 +16,7 @@
 #include "rtsp_server.h"
 #include "settings.h"
 #include "auto_update.h"
+#include "memory_guard.h"
 #include "web_server.h"
 #include "log_stream.h"
 #include "wifi.h"
@@ -179,8 +180,8 @@ void app_main(void) {
   if (auto_update_start() != ESP_OK) {
     ESP_LOGE(TAG, "Automatic updates unavailable");
   }
+  memory_guard_start();
 
-  while (1) {
-    vTaskDelay(pdMS_TO_TICKS(10000));
-  }
+  // Everything runs in its own tasks and timers now. Returning deletes the
+  // main task and gives its internal-RAM stack back.
 }

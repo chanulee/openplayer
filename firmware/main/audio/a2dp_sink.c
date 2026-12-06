@@ -1,4 +1,5 @@
 #include "a2dp_sink.h"
+#include "cover_art.h"
 #include "spiram_task.h"
 #include "pcm_fifo.h"
 #include "playback_control.h"
@@ -66,6 +67,11 @@ enum { BT_APP_EVT_STACK_UP = 0 };
 /* ========================================================================== */
 static volatile bool s_connected;
 static volatile bool s_audio_started;
+
+// AVRCP Cover Art (phone sends a ~200x200 JPEG thumbnail per track).
+static bool s_ca_connected;
+static bool s_ca_getting;
+static uint8_t s_ca_handle[7];
 static volatile bool s_avrc_playing;
 static bool s_bt_discoverable = true;
 static char s_device_name[64];
@@ -391,6 +397,30 @@ static void bt_a2dp_cb(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param) {
 /* AVRCP Controller — get metadata from source device                         */
 /* ========================================================================== */
 
+#define MD_TEXT_ATTRS                                                          \
+  (ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST | ESP_AVRC_MD_ATTR_ALBUM |  \
+   ESP_AVRC_MD_ATTR_GENRE)
+
+static void request_metadata(void) {
+  esp_avrc_ct_send_metadata_cmd(
+      0, MD_TEXT_ATTRS | (s_ca_connected ? ESP_AVRC_MD_ATTR_COVER_ART : 0));
+}
+
+// A cover image handle arrived: fetch the thumbnail if it is a new one.
+static void cover_handle(const uint8_t *handle, int len) {
+  if (!s_ca_connected || len != (int)sizeof(s_ca_handle)) {
+    return;
+  }
+  if (s_ca_getting || memcmp(handle, s_ca_handle, sizeof(s_ca_handle)) == 0) {
+    return;
+  }
+  memcpy(s_ca_handle, handle, sizeof(s_ca_handle));
+  cover_art_begin();
+  if (esp_avrc_ct_cover_art_get_linked_thumbnail(s_ca_handle) == ESP_OK) {
+    s_ca_getting = true;
+  }
+}
+
 static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
   esp_avrc_ct_cb_param_t *rc = (esp_avrc_ct_cb_param_t *)param;
   static rtsp_event_data_t meta_data;
@@ -399,11 +429,15 @@ static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
   case ESP_AVRC_CT_CONNECTION_STATE_EVT:
     ESP_LOGI(TAG, "AVRC CT %s",
              rc->conn_stat.connected ? "connected" : "disconnected");
+    if (!rc->conn_stat.connected) {
+      s_ca_connected = false;
+      s_ca_getting = false;
+      memset(s_ca_handle, 0, sizeof(s_ca_handle));
+      cover_art_clear();
+    }
     if (rc->conn_stat.connected) {
       // Request track metadata
-      esp_avrc_ct_send_metadata_cmd(
-          0, ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST |
-                 ESP_AVRC_MD_ATTR_ALBUM | ESP_AVRC_MD_ATTR_GENRE);
+      request_metadata();
       // Request current play status (duration + position + play state)
       esp_avrc_ct_send_get_play_status_cmd(0);
       // Register for notifications: track change, play status, position
@@ -425,6 +459,11 @@ static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
     int len = rc->meta_rsp.attr_length;
 
     if (text == NULL || len == 0) {
+      free(text);
+      break;
+    }
+    if (attr_id == ESP_AVRC_MD_ATTR_COVER_ART) {
+      cover_handle(text, len);
       free(text);
       break;
     }
@@ -500,11 +539,10 @@ static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
       ESP_LOGI(TAG, "Track changed");
       // Clear old metadata so stale fields don't persist
       memset(&meta_data, 0, sizeof(meta_data));
+      cover_art_clear();
 
       // Request new metadata and play status
-      esp_avrc_ct_send_metadata_cmd(
-          0, ESP_AVRC_MD_ATTR_TITLE | ESP_AVRC_MD_ATTR_ARTIST |
-                 ESP_AVRC_MD_ATTR_ALBUM | ESP_AVRC_MD_ATTR_GENRE);
+      request_metadata();
       esp_avrc_ct_send_get_play_status_cmd(0);
       // Re-register for track change
       esp_avrc_ct_send_register_notification_cmd(1, ESP_AVRC_RN_TRACK_CHANGE,
@@ -539,6 +577,36 @@ static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
     }
     break;
 
+  case ESP_AVRC_CT_REMOTE_FEATURES_EVT:
+    if ((rc->rmt_feats.tg_feat_flag & ESP_AVRC_FEAT_FLAG_TG_COVER_ART) &&
+        !s_ca_connected) {
+      ESP_LOGI(TAG, "Phone offers cover art");
+      esp_avrc_ct_cover_art_connect(ESP_AVRC_CA_MTU_MAX);
+    }
+    break;
+
+  case ESP_AVRC_CT_COVER_ART_STATE_EVT:
+    s_ca_connected =
+        rc->cover_art_state.state == ESP_AVRC_COVER_ART_CONNECTED;
+    s_ca_getting = false;
+    memset(s_ca_handle, 0, sizeof(s_ca_handle));
+    ESP_LOGI(TAG, "Cover art %s",
+             s_ca_connected ? "connected" : "disconnected");
+    if (s_ca_connected) {
+      esp_avrc_ct_send_metadata_cmd(0, ESP_AVRC_MD_ATTR_COVER_ART);
+    }
+    break;
+
+  case ESP_AVRC_CT_COVER_ART_DATA_EVT:
+    // Data was copied in bt_avrc_ct_cb; this is the end of the transfer.
+    s_ca_getting = false;
+    cover_art_finish(rc->cover_art_data.status == ESP_BT_STATUS_SUCCESS);
+    if (cover_art_version()) {
+      ESP_LOGI(TAG, "Cover art received");
+      emit_metadata(&meta_data);
+    }
+    break;
+
   default:
     break;
   }
@@ -547,6 +615,23 @@ static void bt_avrc_ct_evt_handler(uint16_t event, void *param) {
 static void bt_avrc_ct_cb(esp_avrc_ct_cb_event_t event,
                           esp_avrc_ct_cb_param_t *param) {
   esp_avrc_ct_cb_param_t local = *param;
+
+  // Cover art data is only valid during this callback: copy it now and pass
+  // on just the end of the transfer (or a failure).
+  if (event == ESP_AVRC_CT_COVER_ART_DATA_EVT) {
+    bool ok = param->cover_art_data.status == ESP_BT_STATUS_SUCCESS;
+    if (ok && param->cover_art_data.p_data && param->cover_art_data.data_len) {
+      // An oversized image is dropped by cover_art_finish().
+      cover_art_append(param->cover_art_data.p_data,
+                       param->cover_art_data.data_len);
+    }
+    if (!ok || param->cover_art_data.final) {
+      local.cover_art_data.p_data = NULL;
+      bt_app_work_dispatch(bt_avrc_ct_evt_handler, (uint16_t)event, &local,
+                           sizeof(esp_avrc_ct_cb_param_t));
+    }
+    return;
+  }
 
   // Deep-copy attr_text for metadata responses — the BT stack frees the
   // original buffer when this callback returns, so the shallow copy made

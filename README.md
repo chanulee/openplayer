@@ -46,6 +46,8 @@ The board's CH340N has no DTR line, so it cannot enter download mode by itself: 
 
 **Updates:** once the speaker is on your Wi-Fi it checks for new firmware every few hours and installs it by itself while nothing is playing (Updates card in the web UI; [details](docs/FLASHING.md#automatic-updates)).
 
+**Long uptimes:** the speaker logs its free memory every hour. If internal RAM stays too low or too fragmented for 10 minutes while nothing has played for 15, it restarts by itself (about 10 s), which frees everything; Details in the web UI shows when that happened.
+
 Button: short press = play/pause, double press = next track, hold 3 s = Bluetooth pairing (drops the connected phone and waits for a new one).
 
 ## First setup
@@ -55,7 +57,9 @@ Button: short press = play/pause, double press = next track, hold 3 s = Bluetoot
 3. **Bluetooth**: pick `openplayer` in your phone's Bluetooth list (Just Works pairing; older devices use PIN `0000`).
 4. **Spotify Connect** (off by default, Premium required): in the web UI's Spotify Connect card (`http://<board IP>/#spotify`) turn it on, enter your own Spotify developer app Client ID / Secret and reboot. Spotify may refuse the audio key for some accounts, and enabling it reduces internal RAM, which can make AirPlay connections fail. See [docs/SPOTIFY.md](docs/SPOTIFY.md).
 
-The web UI is at `http://openplayer.local/` on the same Wi-Fi. The number address (for example `192.168.0.42`) is handed out by your router and usually stays the same, but it can change after the router restarts; to pin it, reserve it for the speaker in the router's DHCP settings. Full-screen **Now playing** shows the album cover, looked up by your phone in the open MusicBrainz / Cover Art Archive databases.
+The web UI is at `http://openplayer.local/` on the same Wi-Fi. `.local` names do not resolve on some Android phones and on routers that block multicast; then use the number address (for example `192.168.0.42`), shown in the setup result and in the router's device list. Windows also finds `http://openplayer/` (NetBIOS). The number is handed out by your router and usually stays the same, but it can change after the router restarts; to pin it, reserve it for the speaker in the router's DHCP settings.
+
+Full-screen **Now playing** shows the album cover and a moving colour field taken from it. A Bluetooth phone that supports AVRCP Cover Art sends its own cover; otherwise your phone looks the album up in the open MusicBrainz / Cover Art Archive databases, which also give the genre that sets how lively the motion is. The speaker sends no audio for this, so it follows the song's mood, not its beat.
 
 Guest networks with client isolation, or routers that block mDNS, hide the device from AirPlay and Spotify.
 

@@ -46,6 +46,8 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 
 **업데이트:** 집 Wi-Fi에 연결되면 몇 시간마다 새 펌웨어를 확인하고, 재생하지 않을 때 저절로 설치합니다(웹 UI의 업데이트 칸, [자세히](docs/FLASHING.md#automatic-updates)).
 
+**오래 켜 둘 때:** 스피커는 남은 메모리를 한 시간마다 기록합니다. 재생하지 않은 지 15분이 지났는데 내부 RAM이 10분 넘게 너무 적거나 조각나 있으면, 스스로 다시 켜서(약 10초) 메모리를 모두 되돌립니다. 그런 일이 있었는지는 웹 UI의 '자세히'에 나옵니다.
+
 버튼: 짧게 = 재생/일시정지, 두 번 = 다음 곡, 3초 = Bluetooth 페어링(연결된 폰을 끊고 새 폰을 기다림).
 
 ## 첫 설정
@@ -55,7 +57,9 @@ sh tools/monitor.sh          # 시리얼 로그, 115200 bps
 3. **Bluetooth**: 휴대폰 Bluetooth 목록에서 `openplayer`를 고릅니다(Just Works 페어링, 구형 기기는 PIN `0000`).
 4. **Spotify Connect** (기본 꺼짐, Premium 필요): 웹 UI의 Spotify Connect 카드(`http://<보드 IP>/#spotify`)에서 켜고, 본인의 Spotify 개발자 앱 Client ID / Secret을 넣은 뒤 재부팅합니다. 계정에 따라 Spotify가 오디오 키를 거부할 수 있고, 켜 두면 내부 RAM이 줄어 AirPlay 연결이 실패할 수 있습니다. [docs/SPOTIFY.md](docs/SPOTIFY.md)
 
-웹 UI는 같은 Wi-Fi에서 `http://openplayer.local/`로 엽니다. 숫자 주소(예: `192.168.0.42`)는 공유기가 나눠 주는 것이라 보통 그대로지만, 공유기를 다시 켜면 바뀔 수 있습니다. 고정하려면 공유기의 DHCP 설정에서 스피커에 주소를 예약하세요. **지금 재생 중**을 전체화면으로 열면 앨범 커버가 나오는데, 휴대폰이 공개 데이터베이스 MusicBrainz / Cover Art Archive에서 찾아옵니다.
+웹 UI는 같은 Wi-Fi에서 `http://openplayer.local/`로 엽니다. 일부 Android 폰이나 멀티캐스트를 막는 공유기에서는 `.local` 주소가 안 열리니, 그때는 숫자 주소(예: `192.168.0.42`)를 쓰세요. 설정 결과 화면과 공유기의 기기 목록에 나옵니다. Windows에서는 `http://openplayer/`(NetBIOS)로도 열립니다. 숫자 주소는 공유기가 나눠 주는 것이라 보통 그대로지만 공유기를 다시 켜면 바뀔 수 있습니다. 고정하려면 공유기의 DHCP 설정에서 스피커에 주소를 예약하세요.
+
+**지금 재생 중**을 전체화면으로 열면 앨범 커버와 그 색으로 움직이는 화면이 나옵니다. AVRCP Cover Art를 지원하는 Bluetooth 폰은 커버를 직접 보내 줍니다. 그 밖에는 휴대폰이 공개 데이터베이스 MusicBrainz / Cover Art Archive에서 앨범을 찾고, 거기서 받은 장르로 움직임의 빠르기를 정합니다. 스피커가 소리를 보내지는 않으므로 박자가 아니라 곡의 분위기를 따라갑니다.
 
 게스트 네트워크의 기기 격리나 mDNS 차단이 있으면 AirPlay·Spotify에서 기기가 보이지 않습니다.
 
