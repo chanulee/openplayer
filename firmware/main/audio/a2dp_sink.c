@@ -1,6 +1,7 @@
 #include "a2dp_sink.h"
 #include "cover_art.h"
 #include "spiram_task.h"
+#include "pcm_drift.h"
 #include "pcm_fifo.h"
 #include "playback_control.h"
 #include "esp_heap_caps.h"
@@ -84,6 +85,7 @@ static bool s_primed;
 static volatile uint32_t s_underruns;
 static volatile uint32_t s_dropped;
 static pcm_fifo_t s_fifo;
+static pcm_drift_t s_drift; // phone clock vs. our I2S clock
 static SemaphoreHandle_t s_fifo_lock;
 static TaskHandle_t s_bt_task_handle;
 static QueueHandle_t s_bt_task_queue;
@@ -227,9 +229,10 @@ size_t bt_a2dp_sink_read(int16_t *pcm, size_t max_frames) {
   size_t bytes = 0;
   if (!s_primed && s_fifo.used >= RINGBUF_PREFILL) {
     s_primed = true;
+    pcm_drift_reset(&s_drift, &s_fifo);
   }
   if (s_primed) {
-    bytes = pcm_fifo_read(&s_fifo, pcm, max_frames * 4);
+    bytes = pcm_drift_read(&s_drift, &s_fifo, pcm, max_frames) * 4;
     // Underrun: rebuild the cushion instead of playing every tiny burst.
     if (s_fifo.used == 0) {
       s_primed = false;
@@ -260,6 +263,7 @@ void bt_a2dp_sink_stats(bt_a2dp_stats_t *stats) {
   stats->latency_ms = latency_ms();
   stats->underruns = s_underruns;
   stats->dropped = s_dropped;
+  stats->trims = s_drift.trims;
 }
 
 uint32_t bt_a2dp_sink_sample_rate(void) {
@@ -854,6 +858,7 @@ esp_err_t bt_a2dp_sink_init(const char *device_name) {
     return ESP_ERR_NO_MEM;
   }
   pcm_fifo_init(&s_fifo, storage, RINGBUF_SIZE);
+  pcm_drift_init(&s_drift, RINGBUF_PREFILL / 4);
 
   ESP_LOGI(TAG, "Initializing Bluetooth A2DP Sink: %s", device_name);
 

@@ -40,6 +40,7 @@ static esp_netif_t *s_ap_netif = NULL;
 static bool s_wifi_initialized = false;
 static bool s_sta_connected = false;
 static bool s_bssid_set = false;
+static volatile bool s_scan_running = false; // scan_and_connect_task alive
 static esp_timer_handle_t s_retry_timer = NULL;
 static esp_timer_handle_t s_test_timer = NULL; // wifi_test_off()
 
@@ -53,6 +54,8 @@ static char s_setup_password[65];
 
 static void wifi_select_best_ap(const char *ssid);
 static void scan_and_connect_task(void *arg);
+static void start_scan_and_connect(void);
+static void schedule_retry(void);
 
 void wifi_set_hostname(const char *device_name) {
   if (!s_sta_netif || !device_name) {
@@ -69,11 +72,51 @@ void wifi_set_hostname(const char *device_name) {
   }
 }
 
+static void clear_bssid_lock(void) {
+  wifi_config_t cfg;
+  if (s_bssid_set && esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK) {
+    memset(cfg.sta.bssid, 0, sizeof(cfg.sta.bssid));
+    cfg.sta.bssid_set = false;
+    esp_wifi_set_config(WIFI_IF_STA, &cfg);
+  }
+  s_bssid_set = false;
+}
+
+// A connect that fails to start raises no disconnect event, so the retry
+// chain has to be kept alive here.
+static void connect_or_retry(void) {
+  esp_err_t err = esp_wifi_connect();
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Connect did not start: %s", esp_err_to_name(err));
+    schedule_retry();
+  }
+}
+
+static void start_scan_and_connect(void) {
+  if (s_scan_running) {
+    return;
+  }
+  s_scan_running = true;
+  // Own task: the blocking scan needs more stack than the event loop or the
+  // timer task has (2-4 KB).
+  if (xTaskCreate(scan_and_connect_task, "wifi_scan", 4096, NULL, 3, NULL) !=
+      pdPASS) {
+    s_scan_running = false;
+    clear_bssid_lock();
+    connect_or_retry();
+  }
+}
+
 static void retry_timer_callback(void *arg) {
+  if (s_setup_active || (s_test_timer && esp_timer_is_active(s_test_timer))) {
+    return; // the setup task or STA_START reconnects
+  }
   if (!s_sta_connected) {
     ESP_LOGI(TAG, "Retry timer fired, reconnecting (attempt %d)...",
              s_retry_num + 1);
-    esp_wifi_connect();
+    // The pinned BSSID may be gone for good (new router, mesh node off), so
+    // look for the SSID again instead of knocking on the same AP forever.
+    start_scan_and_connect();
   }
 }
 
@@ -106,9 +149,7 @@ static void enable_ap_mode(void) {
 static void event_handler(void *arg, esp_event_base_t event_base,
                           int32_t event_id, void *event_data) {
   if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-    // Defer scan+connect to a separate task — the blocking scan uses too
-    // much stack to run inside the sys_evt event loop (2–4 KB).
-    xTaskCreate(scan_and_connect_task, "wifi_scan", 4096, NULL, 3, NULL);
+    start_scan_and_connect();
   } else if (event_base == WIFI_EVENT &&
              event_id == WIFI_EVENT_STA_DISCONNECTED) {
     s_sta_connected = false;
@@ -139,7 +180,7 @@ static void event_handler(void *arg, esp_event_base_t event_base,
       // Fast retries — reconnect immediately
       ESP_LOGI(TAG, "Retrying connection (%d/%d)...", s_retry_num,
                AP_REENABLE_THRESHOLD);
-      esp_wifi_connect();
+      connect_or_retry();
     } else {
       if (s_retry_num == AP_REENABLE_THRESHOLD) {
         xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
@@ -180,12 +221,18 @@ static void event_handler(void *arg, esp_event_base_t event_base,
 // One-shot task: scan for best AP then connect — runs outside the event loop
 // to avoid overflowing the sys_evt stack.
 static void scan_and_connect_task(void *arg) {
+  (void)arg;
   wifi_config_t cfg;
+  clear_bssid_lock();
+  // Without saved credentials there is nothing to join (setup AP only)
   if (esp_wifi_get_config(WIFI_IF_STA, &cfg) == ESP_OK &&
       strlen((char *)cfg.sta.ssid) > 0) {
     wifi_select_best_ap((char *)cfg.sta.ssid);
+    if (!s_setup_active) {
+      connect_or_retry();
+    }
   }
-  esp_wifi_connect();
+  s_scan_running = false;
   vTaskDelete(NULL);
 }
 
@@ -270,6 +317,11 @@ static void wifi_select_best_ap(const char *ssid) {
       ESP_LOGI(TAG, "  Other AP: " MACSTR " (rssi=%d, ch=%d)",
                MAC2STR(ap_list[i].bssid), ap_list[i].rssi, ap_list[i].primary);
     }
+  }
+
+  if (s_setup_active) {
+    free(ap_list); // new credentials are being tested; leave the config alone
+    return;
   }
 
   // Set BSSID in the STA config to lock to the best AP
@@ -406,6 +458,12 @@ static void setup_task(void *arg) {
                        WIFI_CONNECTED_BIT | WIFI_FAIL_BIT | WIFI_TEST_FAIL_BIT);
   s_setup_attempts = 0;
   s_setup_active = true;
+  if (s_scan_running) {
+    esp_wifi_scan_stop();
+    for (int i = 0; i < 30 && s_scan_running; i++) {
+      vTaskDelay(pdMS_TO_TICKS(100));
+    }
+  }
   esp_wifi_disconnect();
   vTaskDelay(pdMS_TO_TICKS(200));
   set_sta_config(s_setup_status.ssid, s_setup_password);
@@ -549,15 +607,7 @@ esp_err_t wifi_scan(wifi_ap_record_t **ap_list, uint16_t *ap_count) {
   vTaskDelay(pdMS_TO_TICKS(100));
 
   // Clear BSSID lock so next connect can use a fresh scan result
-  if (s_bssid_set) {
-    wifi_config_t sta_cfg;
-    if (esp_wifi_get_config(WIFI_IF_STA, &sta_cfg) == ESP_OK) {
-      memset(sta_cfg.sta.bssid, 0, sizeof(sta_cfg.sta.bssid));
-      sta_cfg.sta.bssid_set = false;
-      esp_wifi_set_config(WIFI_IF_STA, &sta_cfg);
-    }
-    s_bssid_set = false;
-  }
+  clear_bssid_lock();
 
   wifi_scan_config_t scan_config = {
       .ssid = NULL,

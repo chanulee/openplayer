@@ -15,6 +15,7 @@
 #include "audio_stream.h"
 #include "audio_timing.h"
 #include "ptp_clock.h"
+#include "rtp_position.h"
 
 #define DEFAULT_SAMPLE_RATE     44100
 #define DEFAULT_CHANNELS        2
@@ -273,17 +274,8 @@ void audio_receiver_set_anchor_time(uint64_t clock_id, uint64_t network_time_ns,
     } else {
       int64_t elapsed_us = esp_timer_get_time() -
                            (receiver.timing.anchor_local_time_ns / 1000LL);
-      if (elapsed_us < 0) {
-        elapsed_us = 0;
-      }
-      // Cap elapsed to prevent int64 overflow on very long pauses.
-      if (elapsed_us > 600000000LL) {
-        elapsed_us = 600000000LL;
-      }
-      int32_t elapsed_samples =
-          (int32_t)((elapsed_us * (int64_t)sample_rate) / 1000000LL);
-      reference_rtp =
-          receiver.timing.anchor_rtp_time + (uint32_t)elapsed_samples;
+      reference_rtp = rtp_position_after(receiver.timing.anchor_rtp_time,
+                                         elapsed_us, sample_rate);
     }
     int32_t delta = (int32_t)(rtp_time - reference_rtp);
     int32_t abs_delta = delta < 0 ? -delta : delta;
@@ -385,16 +377,8 @@ void audio_receiver_set_playing(bool playing) {
       }
       int64_t elapsed_us = esp_timer_get_time() -
                            (receiver.timing.anchor_local_time_ns / 1000LL);
-      if (elapsed_us < 0) {
-        elapsed_us = 0;
-      }
-      if (elapsed_us > 600000000LL) {
-        elapsed_us = 600000000LL;
-      }
-      int32_t elapsed_samples =
-          (int32_t)((elapsed_us * (int64_t)sample_rate) / 1000000LL);
-      receiver.paused_rtp =
-          receiver.timing.anchor_rtp_time + (uint32_t)elapsed_samples;
+      receiver.paused_rtp = rtp_position_after(
+          receiver.timing.anchor_rtp_time, elapsed_us, sample_rate);
       receiver.paused_rtp_valid = true;
       ESP_LOGD(TAG, "Pause: RTP snapshot=%lu (elapsed=%.2f s)",
                (unsigned long)receiver.paused_rtp, (float)elapsed_us / 1e6f);

@@ -22,6 +22,7 @@
 
 #include "ntp_clock.h"
 #include "ptp_clock.h"
+#include "socket_utils.h"
 #include "rtsp_events.h"
 #include "dacp_client.h"
 
@@ -30,6 +31,11 @@ static const char *TAG = "rtsp_server";
 #define RTSP_PORT           7000
 #define RTSP_BUFFER_INITIAL 4096
 #define RTSP_BUFFER_LARGE   ((size_t)256 * 1024)
+
+// A phone that leaves the Wi-Fi without closing is dropped after ~90 s
+#define KEEPALIVE_IDLE_S     30
+#define KEEPALIVE_INTERVAL_S 10
+#define KEEPALIVE_COUNT      6
 
 #define CLIENT_STACK_SIZE 8192
 #define SERVER_STACK_SIZE 4096
@@ -194,6 +200,9 @@ static void client_task(void *pvParameters) {
   struct timeval tv = {.tv_sec = 1, .tv_usec = 0};
   setsockopt(slot->socket, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
+  socket_utils_set_keepalive(slot->socket, KEEPALIVE_IDLE_S,
+                             KEEPALIVE_INTERVAL_S, KEEPALIVE_COUNT);
+
   // Disable Nagle: RTSP control commands (volume, pause) are tiny and must
   // not wait for coalescing/delayed-ACK, which adds tens to hundreds of ms of
   // latency to every command on this connection.
@@ -222,10 +231,9 @@ static void client_task(void *pvParameters) {
         int block_len = rtsp_crypto_read_block(
             slot->socket, conn, buffer + buf_len, buf_capacity - buf_len);
         if (block_len <= 0) {
-          if (slot->should_stop || (errno != EAGAIN && errno != EWOULDBLOCK)) {
-            goto cleanup;
-          }
-          continue;
+          // Receive timeouts are retried inside; anything returned here has
+          // lost the encrypted framing, and errno may be stale.
+          goto cleanup;
         }
 
         buf_len += (size_t)block_len;

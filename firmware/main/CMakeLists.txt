@@ -46,6 +46,7 @@ set( SRC_FILES
     "audio/cover_art.c"
     "memory_guard.c"
     "audio/pcm_fifo.c"
+    "audio/pcm_drift.c"
     "dacp_client.c"
 )
 

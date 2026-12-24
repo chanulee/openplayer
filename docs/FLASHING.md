@@ -109,6 +109,7 @@ A single green LED shows the status. While a phone is connected it shows playbac
 | `bt_latency_ms` | Latency inside the board (FIFO prefill + I2S DMA + one frame). Also reported to the phone as delay |
 | `bt_buffer_ms` | Amount queued in the FIFO during playback. If it keeps rising or falling over time, the phone and board clocks are drifting |
 | `bt_underruns`, `bt_dropped` | Cumulative dropouts since boot (buffer ran empty / full and discarded). If they rise during playback, the sound cut out at that moment |
+| `bt_trims` | Single frames added or dropped to follow the phone clock (after 0.3.14). A slow rise during playback is normal |
 
 ## Spotify tokens and known risks
 

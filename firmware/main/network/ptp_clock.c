@@ -50,6 +50,12 @@ static const char *TAG = "ptp_clock";
 #define LOCK_STABLE_TIME_MS  250 // 250ms of stable readings to declare lock
 #define LOCK_TIMEOUT_MS      5000
 #define OUTLIER_THRESHOLD_NS 50000000LL // 50ms - reject samples beyond this
+// A run of outliers that agree with each other means the estimate is wrong
+// (late first SYNC, master clock step), not the samples: start over from
+// them. A larger offset can only be a shorter delay, so it is believed after
+// ~1 s; a smaller one may be Wi-Fi congestion and has to persist for ~5 s.
+#define REACQUIRE_POS_SAMPLES 8
+#define REACQUIRE_NEG_SAMPLES 40
 // Asymmetric filter parameters (modeled after nqptp):
 // Network delays only ADD positive bias to the measured offset, so
 //   offset_measured = true_offset - one_way_delay
@@ -109,6 +115,8 @@ static struct {
   uint32_t announce_count;
   uint32_t rejected_master_count; // SYNC/FOLLOW_UP from a non-matching master
   uint32_t outlier_count;         // samples rejected by 50ms threshold
+  uint32_t outlier_run;           // consecutive outliers that agree
+  int64_t outlier_run_ns;         // first offset of that run
 
   // Master clock filter (0 = accept any master)
   uint64_t expected_clock_id;
@@ -144,6 +152,20 @@ static inline int64_t get_local_time_ns(void) {
   return (int64_t)esp_timer_get_time() * 1000LL;
 }
 
+// Count an outlier; true once enough agreeing ones say the estimate is wrong.
+static bool outlier_run_confirmed(int64_t offset_ns) {
+  int64_t spread = offset_ns - ptp.outlier_run_ns;
+  if (ptp.outlier_run == 0 || spread > OUTLIER_THRESHOLD_NS ||
+      spread < -OUTLIER_THRESHOLD_NS) {
+    ptp.outlier_run = 0;
+    ptp.outlier_run_ns = offset_ns;
+  }
+  ptp.outlier_run++;
+  return ptp.outlier_run >= (offset_ns > ptp.filtered_offset_ns
+                                 ? REACQUIRE_POS_SAMPLES
+                                 : REACQUIRE_NEG_SAMPLES);
+}
+
 // Update offset with new sample using asymmetric smoothing (nqptp-style).
 //
 // The key insight from nqptp: since we are a passive PTP listener (no
@@ -177,8 +199,21 @@ static void update_offset(int64_t new_offset_ns) {
     }
     if (diff > OUTLIER_THRESHOLD_NS) {
       ptp.outlier_count++;
-      return;
+      if (!outlier_run_confirmed(new_offset_ns)) {
+        return;
+      }
+      ESP_LOGW(TAG, "Re-acquiring: %lu samples agree, offset %+lldns off",
+               (unsigned long)ptp.outlier_run,
+               (long long)(new_offset_ns - ptp.filtered_offset_ns));
+      ptp.locked = false;
+      ptp.lock_start_ms = 0;
+      ptp.lock_candidate_start_ms = 0;
+      ptp.sample_count = 1;
+      ptp.previous_offset = new_offset_ns;
+      ptp.filtered_offset_ns = new_offset_ns;
+      ptp.mastership_start_ms = now_ms;
     }
+    ptp.outlier_run = 0;
 
     int64_t jitter = new_offset_ns - ptp.previous_offset;
     uint32_t mastership_time_ms = now_ms - ptp.mastership_start_ms;
@@ -551,6 +586,7 @@ void ptp_clock_clear(void) {
   ptp.sample_count = 0;
   ptp.previous_offset = 0;
   ptp.previous_offset_time_ms = 0;
+  ptp.outlier_run = 0;
   ptp.mastership_start_ms = 0;
 
   ptp.last_sync_seq = 0;
@@ -580,6 +616,7 @@ void ptp_clock_notify_resume(uint32_t pause_duration_ms) {
   // We also reset mastership_start_ms so the STARTUP_DURATION_MS aggressive-
   // positive window kicks in again for a faster upward catch-up.
   ptp.previous_offset_time_ms = 0;
+  ptp.outlier_run = 0;
   ptp.mastership_start_ms = 0;
   ESP_LOGI(TAG,
            "notify_resume: pause=%lu ms, resetting PTP smoothing "
@@ -628,6 +665,7 @@ void ptp_clock_set_master_clock_id(uint64_t clock_id) {
   ptp.sample_count = 0;
   ptp.previous_offset = 0;
   ptp.previous_offset_time_ms = 0;
+  ptp.outlier_run = 0;
   ptp.awaiting_followup = false;
 }
 

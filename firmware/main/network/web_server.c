@@ -711,6 +711,7 @@ static esp_err_t system_info_handler(httpd_req_t *req) {
   cJSON_AddNumberToObject(info, "bt_latency_ms", bt.latency_ms);
   cJSON_AddNumberToObject(info, "bt_underruns", bt.underruns);
   cJSON_AddNumberToObject(info, "bt_dropped", bt.dropped);
+  cJSON_AddNumberToObject(info, "bt_trims", bt.trims);
 #else
   cJSON_AddBoolToObject(info, "bt_enabled", false);
 #endif

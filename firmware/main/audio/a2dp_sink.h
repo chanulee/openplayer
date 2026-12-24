@@ -15,12 +15,14 @@ int32_t bt_a2dp_sink_volume_q15(void);
 int bt_a2dp_sink_volume_percent(void);
 void bt_a2dp_sink_yield(void);
 /* Buffer health for the status API: drift between the phone's clock and the
- * I2S clock shows up as a FIFO level that creeps, then drops or underruns. */
+ * I2S clock is absorbed by `trims`; a level that still creeps, drops or
+ * underruns means the radio link, not the clocks. */
 typedef struct {
   uint32_t buffer_ms;   // PCM queued in the FIFO now
   uint32_t latency_ms;  // reported to the phone (prefill + DMA + one frame)
   uint32_t underruns;   // FIFO ran dry while playing
   uint32_t dropped;     // callbacks dropped because the FIFO was full
+  uint32_t trims;       // single frames added/dropped to follow the phone clock
 } bt_a2dp_stats_t;
 void bt_a2dp_sink_stats(bt_a2dp_stats_t *stats);
 void bt_a2dp_send_playpause(void);

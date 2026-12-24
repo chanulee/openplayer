@@ -12,6 +12,23 @@ clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   -I firmware/main/audio tests/test_pcm_fifo.c firmware/main/audio/pcm_fifo.c -o "$build_dir/fifo"
 "$build_dir/fifo"
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+  -O2 -I firmware/main/audio tests/test_pcm_drift.c firmware/main/audio/pcm_drift.c \
+  firmware/main/audio/pcm_fifo.c -lm -o "$build_dir/drift"
+"$build_dir/drift"
+# These build the real network sources against stubs; IDF code uses GNU C and
+# leaves callback arguments unused.
+net_flags="-std=gnu11 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-unused-function -fsanitize=address,undefined"
+clang $net_flags -I tests/stubs -I firmware/main/network tests/test_ptp_clock.c -o "$build_dir/ptp"
+"$build_dir/ptp"
+keepidle=""
+if [ "$(uname)" = Darwin ]; then keepidle="-DTCP_KEEPIDLE=TCP_KEEPALIVE"; fi
+clang $net_flags $keepidle -I tests/stubs -I firmware/main/network \
+  tests/test_socket_keepalive.c firmware/main/network/socket_utils.c -o "$build_dir/keepalive"
+"$build_dir/keepalive"
+clang $net_flags -I tests/stubs/wifi -I tests/stubs -I firmware/main/network -I firmware/main \
+  tests/test_wifi_retry.c -o "$build_dir/wifi"
+"$build_dir/wifi"
+clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   -DCONFIG_SPOTIFY_ENABLED=1 -DCONFIG_BT_A2DP_ENABLE=1 \
   -I tests/stubs -I firmware/main/audio -I firmware/main/rtsp -I firmware/main -I firmware/main/network \
   -I firmware/components/spotify tests/test_spotify_audio.c \

@@ -3,12 +3,28 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include "esp_log.h"
 
 static const char *TAG = "sock_utils";
+
+int socket_utils_set_keepalive(int sock, int idle_s, int interval_s,
+                               int count) {
+  int on = 1;
+  if (setsockopt(sock, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) < 0 ||
+      setsockopt(sock, IPPROTO_TCP, TCP_KEEPIDLE, &idle_s, sizeof(idle_s)) <
+          0 ||
+      setsockopt(sock, IPPROTO_TCP, TCP_KEEPINTVL, &interval_s,
+                 sizeof(interval_s)) < 0 ||
+      setsockopt(sock, IPPROTO_TCP, TCP_KEEPCNT, &count, sizeof(count)) < 0) {
+    ESP_LOGW(TAG, "Failed to enable TCP keepalive: errno=%d", errno);
+    return -1;
+  }
+  return 0;
+}
 
 int socket_utils_bind_udp(uint16_t port, int recv_timeout_sec, int recvbuf_size,
                           uint16_t *bound_port) {
