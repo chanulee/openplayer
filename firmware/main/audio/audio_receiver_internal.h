@@ -7,6 +7,7 @@
 #include "lwip/sockets.h"
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "audio_buffer.h"
@@ -22,6 +23,9 @@ typedef struct {
   audio_stream_t *realtime_stream;
   audio_stream_t *buffered_stream;
 
+  // Held while the decoder is used or replaced: RTSP tasks change the format
+  // while a receive task may be decoding.
+  SemaphoreHandle_t decoder_lock;
   audio_decoder_t *decoder;
   audio_buffer_t buffer;
   audio_timing_t timing;

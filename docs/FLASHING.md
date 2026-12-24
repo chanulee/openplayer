@@ -44,6 +44,8 @@ The merged image fills empty regions with `0xFF`, so **NVS (Wi-Fi, Spotify login
 
 Once the board is on your home Wi-Fi, upload `work/flash/openplayer-<ver>-ota.bin` in the firmware update section at `http://<board IP>/`. Settings are kept, and the web UI is updated along with the firmware. In the web UI this is under **Updates → Install a file by hand**.
 
+Since 0.3.15 the web API (`/api/`, `/ws/`) only answers requests addressed to the board's IP or a local name (`openplayer.local`, `.lan`, `.home` and similar), and refuses requests sent by other websites. `curl` and scripts keep working. There is still no login: anyone on the same Wi-Fi can open the web UI.
+
 ## Automatic updates
 
 A board on the internet checks the latest GitHub release of this repository (`CONFIG_OPENPLAYER_UPDATE_REPO`, default `chanulee/openplayer`) about 3 minutes after it comes online and then every 6 hours. A release tagged `fw-v<version>` with an `openplayer-<version>-ota.bin` asset and a higher version than the running one is offered in the **Updates** card. With **Install updates automatically** on (the default), the board installs it once nothing has played for 10 minutes and restarts. **Install now** does it immediately.
@@ -109,7 +111,7 @@ A single green LED shows the status. While a phone is connected it shows playbac
 | `bt_latency_ms` | Latency inside the board (FIFO prefill + I2S DMA + one frame). Also reported to the phone as delay |
 | `bt_buffer_ms` | Amount queued in the FIFO during playback. If it keeps rising or falling over time, the phone and board clocks are drifting |
 | `bt_underruns`, `bt_dropped` | Cumulative dropouts since boot (buffer ran empty / full and discarded). If they rise during playback, the sound cut out at that moment |
-| `bt_trims` | Single frames added or dropped to follow the phone clock (after 0.3.14). A slow rise during playback is normal |
+| `bt_trims` | Single frames added or dropped to follow the phone clock (since 0.3.15). A slow rise during playback is normal |
 
 ## Spotify tokens and known risks
 

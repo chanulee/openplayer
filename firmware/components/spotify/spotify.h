@@ -21,7 +21,10 @@ typedef struct {
     uint64_t (*played_frames)(void);
 } spotify_callbacks_t;
 esp_err_t spotify_init(const char *name, const spotify_callbacks_t *callbacks);
-esp_err_t spotify_register_http(httpd_handle_t server);
+// add: registers one route (httpd_register_uri_handler or a wrapper of it)
+esp_err_t spotify_register_http(httpd_handle_t server,
+                                esp_err_t (*add)(httpd_handle_t,
+                                                 const httpd_uri_t *));
 esp_err_t spotify_start(uint16_t port);
 void spotify_command(spotify_command_t command);
 int spotify_volume_percent(void);

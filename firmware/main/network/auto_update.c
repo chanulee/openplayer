@@ -68,6 +68,7 @@ static int64_t s_next_check_us;  // 0 = schedule when online
 static int64_t s_idle_since_us;  // when playback last stopped
 static int64_t s_online_since_us; // 0 = offline
 static bool s_confirm_pending;
+static char s_rolled_back[32]; // version that failed its trial on this board
 
 static void set_state(state_t st, const char *error) {
   xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -289,7 +290,7 @@ typedef struct {
 static void flash_task(void *arg) {
   flash_job_t *job = arg;
   const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-  esp_ota_handle_t handle;
+  esp_ota_handle_t handle = 0;
   esp_err_t err = part ? esp_ota_begin(part, job->len, &handle)
                        : ESP_ERR_NOT_FOUND;
   for (size_t off = 0; err == ESP_OK && off < job->len; off += 4096) {
@@ -297,7 +298,7 @@ static void flash_task(void *arg) {
   }
   if (err == ESP_OK) {
     err = esp_ota_end(handle);
-  } else if (part) {
+  } else if (handle) {
     esp_ota_abort(handle);
   }
   if (err == ESP_OK) {
@@ -367,7 +368,9 @@ static void worker_task(void *arg) {
   job_t job = (job_t)(intptr_t)arg;
   if (job == JOB_CHECK || s_state != ST_AVAILABLE) {
     set_state(ST_CHECKING, NULL);
-    check_release();
+    if (check_release() != ESP_OK) {
+      s_next_check_us = esp_timer_get_time() + RETRY_US;
+    }
   }
   if (job == JOB_INSTALL && s_state == ST_AVAILABLE) {
     install();
@@ -441,7 +444,10 @@ static void tick(void *arg) {
     }
     return;
   }
+  // A release that crashed here would only crash again: leave it to the
+  // "install now" button and wait for the next version.
   if (s_enabled && s_state == ST_AVAILABLE && s_idle_since_us &&
+      strcmp(s_latest, s_rolled_back) != 0 &&
       now - s_idle_since_us >= IDLE_BEFORE_INSTALL_US) {
     start_job(JOB_INSTALL);
   }
@@ -468,6 +474,12 @@ esp_err_t auto_update_start(void) {
     return ESP_ERR_NO_MEM;
   }
   s_enabled = settings_get_u8(KEY_AUTO, 1) != 0;
+  const esp_partition_t *bad = esp_ota_get_last_invalid_partition();
+  esp_app_desc_t desc;
+  if (bad && esp_ota_get_partition_description(bad, &desc) == ESP_OK) {
+    snprintf(s_rolled_back, sizeof(s_rolled_back), "%.31s", desc.version);
+    ESP_LOGW(TAG, "Firmware %s failed here and was rolled back", s_rolled_back);
+  }
   const esp_timer_create_args_t args = {.callback = tick,
                                         .name = "auto_update"};
   esp_err_t err = esp_timer_create(&args, &s_timer);

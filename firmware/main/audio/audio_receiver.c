@@ -59,6 +59,13 @@ esp_err_t audio_receiver_init(void) {
     return ESP_OK;
   }
 
+  if (!receiver.decoder_lock) {
+    receiver.decoder_lock = xSemaphoreCreateMutex();
+    if (!receiver.decoder_lock) {
+      return ESP_ERR_NO_MEM;
+    }
+  }
+
   receiver.realtime_stream = audio_stream_create_realtime();
   if (receiver.realtime_stream) {
     receiver.realtime_stream->ctx = &receiver;
@@ -129,10 +136,32 @@ esp_err_t audio_receiver_init(void) {
   return ESP_OK;
 }
 
-void audio_receiver_set_format(const audio_format_t *format) {
-  if (!format) {
+// The format comes from the sender. Buffers hold two channels and the timing
+// code divides by the rate, so replace values no real stream has.
+static void sanitize_format(audio_format_t *format) {
+  if (format->sample_rate < 8000 || format->sample_rate > 192000) {
+    format->sample_rate = DEFAULT_SAMPLE_RATE;
+    format->sample_rate_config = DEFAULT_SAMPLE_RATE;
+  }
+  if (format->channels < 1 || format->channels > AUDIO_MAX_CHANNELS) {
+    format->channels = DEFAULT_CHANNELS;
+    format->num_channels = DEFAULT_CHANNELS;
+  }
+  if (format->frame_size < 0 || format->frame_size > MAX_SAMPLES_PER_FRAME) {
+    format->frame_size = DEFAULT_FRAME_SIZE;
+  }
+  if (format->max_samples_per_frame > MAX_SAMPLES_PER_FRAME) {
+    format->max_samples_per_frame = DEFAULT_FRAME_SIZE;
+  }
+}
+
+void audio_receiver_set_format(const audio_format_t *requested) {
+  if (!requested) {
     return;
   }
+  audio_format_t clean = *requested;
+  sanitize_format(&clean);
+  const audio_format_t *format = &clean;
   if (!receiver.realtime_stream || !receiver.buffered_stream) {
     return;
   }
@@ -140,12 +169,14 @@ void audio_receiver_set_format(const audio_format_t *format) {
   receiver.realtime_stream->format = *format;
   receiver.buffered_stream->format = *format;
 
+  xSemaphoreTake(receiver.decoder_lock, portMAX_DELAY);
   audio_decoder_destroy(receiver.decoder);
-  receiver.decoder = NULL;
 
   audio_decoder_config_t cfg = {.format = *format};
   receiver.decoder = audio_decoder_create(&cfg);
-  if (!receiver.decoder) {
+  bool created = receiver.decoder != NULL;
+  xSemaphoreGive(receiver.decoder_lock);
+  if (!created) {
     ESP_LOGW(TAG, "Decoder not initialized for codec: %s", format->codec);
   }
 
@@ -524,8 +555,12 @@ void audio_receiver_stop(void) {
     receiver.buffered_stream->ops->stop(receiver.buffered_stream);
   }
 
-  audio_decoder_destroy(receiver.decoder);
-  receiver.decoder = NULL;
+  if (receiver.decoder_lock) {
+    xSemaphoreTake(receiver.decoder_lock, portMAX_DELAY);
+    audio_decoder_destroy(receiver.decoder);
+    receiver.decoder = NULL;
+    xSemaphoreGive(receiver.decoder_lock);
+  }
 
   if (receiver.realtime_stream) {
     memset(&receiver.realtime_stream->encrypt, 0,

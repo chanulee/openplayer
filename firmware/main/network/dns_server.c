@@ -70,8 +70,11 @@ static void dns_server_task(void *pvParameters) {
 
     for (int i = 0; i < qdcount && resp_len < DNS_MAX_LEN - 16; i++) {
       // Skip question name
-      while (*ptr != 0 && ptr < rx_buffer + len) {
+      while (ptr < rx_buffer + len && *ptr != 0) {
         ptr += *ptr + 1;
+      }
+      if (ptr + 5 > rx_buffer + len) {
+        break; // cut-off question
       }
       ptr++;    // Skip null terminator
       ptr += 4; // Skip QTYPE and QCLASS

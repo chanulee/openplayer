@@ -85,11 +85,10 @@ static bool timestamp_is_gated(const audio_receiver_state_t *state,
   return false;
 }
 
-bool audio_stream_process_accepted_frame(audio_receiver_state_t *state,
-                                         uint32_t timestamp,
-                                         const uint8_t *audio_data,
-                                         size_t audio_len) {
-  if (!state || !state->decoder) {
+// Caller holds decoder_lock, which also covers the shared decode buffer.
+static bool decode_and_queue(audio_receiver_state_t *state, uint32_t timestamp,
+                             const uint8_t *audio_data, size_t audio_len) {
+  if (!state->decoder) {
     return false;
   }
 
@@ -130,6 +129,19 @@ bool audio_stream_process_accepted_frame(audio_receiver_state_t *state,
   return audio_buffer_queue_decoded(&state->buffer, &state->stats, timestamp,
                                     decode_buffer, (size_t)decoded_samples,
                                     channels);
+}
+
+bool audio_stream_process_accepted_frame(audio_receiver_state_t *state,
+                                         uint32_t timestamp,
+                                         const uint8_t *audio_data,
+                                         size_t audio_len) {
+  if (!state || !state->decoder_lock) {
+    return false;
+  }
+  xSemaphoreTake(state->decoder_lock, portMAX_DELAY);
+  bool queued = decode_and_queue(state, timestamp, audio_data, audio_len);
+  xSemaphoreGive(state->decoder_lock);
+  return queued;
 }
 
 bool audio_stream_process_frame(audio_receiver_state_t *state,

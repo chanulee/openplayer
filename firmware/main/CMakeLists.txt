@@ -35,6 +35,7 @@ set( SRC_FILES
     "network/ntp_clock.c"
     "network/socket_utils.c"
     "network/web_server.c"
+    "network/web_guard.c"
     "network/ota.c"
     "network/auto_update.c"
     "network/dns_server.c"

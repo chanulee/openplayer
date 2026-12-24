@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "web_guard.h"
 #include "audio_capture.h"
 #ifdef CONFIG_SPOTIFY_ENABLED
 #include "spotify.h"
@@ -12,8 +13,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <sys/stat.h>
-#include <dirent.h>
 
 #include "esp_heap_caps.h"
 #include "esp_wifi.h"
@@ -48,8 +47,6 @@
 static const char *TAG = "web_server";
 static httpd_handle_t s_server = NULL;
 
-#define SPIFFS_CHUNK_SIZE 1024
-
 // Pages are embedded in the firmware (main/www), so OTA updates them too.
 #define EMBEDDED_PAGE(sym)                                                     \
   extern const uint8_t _binary_##sym##_start[] asm("_binary_" #sym "_start"); \
@@ -60,8 +57,20 @@ EMBEDDED_PAGE(speedtest_html)
 
 static esp_err_t send_page(httpd_req_t *req, const uint8_t *start,
                            const uint8_t *end) {
-  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  // Pages only change with the firmware: let the browser reuse its copy
+  char etag[20], seen[32];
+  char sha[17];
+  esp_app_get_elf_sha256(sha, sizeof(sha));
+  snprintf(etag, sizeof(etag), "\"%s\"", sha);
+  httpd_resp_set_hdr(req, "ETag", etag);
   httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
+  if (httpd_req_get_hdr_value_str(req, "If-None-Match", seen, sizeof(seen)) ==
+          ESP_OK &&
+      strstr(seen, etag)) {
+    httpd_resp_set_status(req, "304 Not Modified");
+    return httpd_resp_send(req, NULL, 0);
+  }
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
   return httpd_resp_send(req, (const char *)start, end - start);
 }
 
@@ -189,6 +198,7 @@ static esp_err_t speedtest_upload_handler(httpd_req_t *req) {
   size_t total = req->content_len;
   size_t got = 0;
   uint8_t buf[SPEEDTEST_CHUNK];
+  int stalls = 0;
   while (got < total) {
     size_t want = total - got;
     if (want > sizeof(buf)) {
@@ -196,11 +206,12 @@ static esp_err_t speedtest_upload_handler(httpd_req_t *req) {
     }
     int r = httpd_req_recv(req, (char *)buf, want);
     if (r <= 0) {
-      if (r == HTTPD_SOCK_ERR_TIMEOUT) {
+      if (r == HTTPD_SOCK_ERR_TIMEOUT && ++stalls < OTA_MAX_STALLS) {
         continue;
       }
       return ESP_FAIL;
     }
+    stalls = 0;
     got += (size_t)r;
   }
   char reply[64];
@@ -613,6 +624,15 @@ static esp_err_t ota_update_handler(httpd_req_t *req) {
     return ESP_FAIL;
   }
 
+  if (req->content_len > OTA_MAX_BYTES) {
+    httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "File too large");
+    return ESP_FAIL;
+  }
+  if (auto_update_busy()) { // it writes the same flash slot
+    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Update in progress");
+    return ESP_FAIL;
+  }
+
   // Stop AirPlay to free resources during OTA
   ESP_LOGI(TAG, "Stopping AirPlay for OTA update");
   rtsp_server_stop();
@@ -795,172 +815,6 @@ static esp_err_t system_restart_handler(httpd_req_t *req) {
 
   return ESP_OK;
 }
-
-/* ================================================================== */
-/*  SPIFFS File Management API                                         */
-/* ================================================================== */
-
-// Allowed path prefixes for file upload (prevent writes outside SPIFFS)
-static const char *ALLOWED_PREFIXES[] = {"/spiffs/"};
-
-static bool is_path_allowed(const char *path) {
-  for (int i = 0; i < sizeof(ALLOWED_PREFIXES) / sizeof(ALLOWED_PREFIXES[0]);
-       i++) {
-    if (strncmp(path, ALLOWED_PREFIXES[i], strlen(ALLOWED_PREFIXES[i])) == 0) {
-      // Reject path traversal
-      if (strstr(path, "..") != NULL) {
-        return false;
-      }
-      return true;
-    }
-  }
-  return false;
-}
-
-static esp_err_t fs_upload_handler(httpd_req_t *req) {
-  // Get target path from query string
-  char query[128] = {0};
-  char path[64] = {0};
-
-  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
-      httpd_query_key_value(query, "path", path, sizeof(path)) != ESP_OK) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                        "Missing 'path' query parameter");
-    return ESP_FAIL;
-  }
-
-  if (!is_path_allowed(path)) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
-    return ESP_FAIL;
-  }
-
-  if (req->content_len == 0 || req->content_len > (size_t)(64 * 1024)) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Body required (max 64KB)");
-    return ESP_FAIL;
-  }
-
-  FILE *f = fopen(path, "wb");
-  if (!f) {
-    ESP_LOGE(TAG, "Failed to create %s", path);
-    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                        "Failed to create file");
-    return ESP_FAIL;
-  }
-
-  char buf[SPIFFS_CHUNK_SIZE];
-  size_t remaining = req->content_len;
-  while (remaining > 0) {
-    size_t to_read = remaining < sizeof(buf) ? remaining : sizeof(buf);
-    int received = httpd_req_recv(req, buf, to_read);
-    if (received <= 0) {
-      fclose(f);
-      remove(path);
-      httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
-                          "Receive failed");
-      return ESP_FAIL;
-    }
-    fwrite(buf, 1, (size_t)received, f);
-    remaining -= (size_t)received;
-  }
-  fclose(f);
-
-  ESP_LOGI(TAG, "Uploaded %u bytes to %s", (unsigned)req->content_len, path);
-
-  cJSON *json = cJSON_CreateObject();
-  cJSON_AddBoolToObject(json, "success", true);
-  cJSON_AddNumberToObject(json, "size", (double)req->content_len);
-  cJSON_AddStringToObject(json, "path", path);
-  char *json_str = cJSON_Print(json);
-  httpd_resp_set_type(req, "application/json");
-  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
-  free(json_str);
-  cJSON_Delete(json);
-  return ESP_OK;
-}
-
-static esp_err_t fs_delete_handler(httpd_req_t *req) {
-  char query[128] = {0};
-  char path[64] = {0};
-
-  if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
-      httpd_query_key_value(query, "path", path, sizeof(path)) != ESP_OK) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST,
-                        "Missing 'path' query parameter");
-    return ESP_FAIL;
-  }
-
-  if (!is_path_allowed(path)) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
-    return ESP_FAIL;
-  }
-
-  cJSON *json = cJSON_CreateObject();
-  if (remove(path) == 0) {
-    ESP_LOGI(TAG, "Deleted %s", path);
-    cJSON_AddBoolToObject(json, "success", true);
-  } else {
-    cJSON_AddBoolToObject(json, "success", false);
-    cJSON_AddStringToObject(json, "error", "File not found");
-  }
-  char *json_str = cJSON_Print(json);
-  httpd_resp_set_type(req, "application/json");
-  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
-  free(json_str);
-  cJSON_Delete(json);
-  return ESP_OK;
-}
-
-static esp_err_t fs_list_handler(httpd_req_t *req) {
-  char query[128] = {0};
-  char dir_path[64] = "/spiffs";
-
-  if (httpd_req_get_url_query_str(req, query, sizeof(query)) == ESP_OK) {
-    httpd_query_key_value(query, "dir", dir_path, sizeof(dir_path));
-  }
-
-  if (!is_path_allowed(dir_path) && strcmp(dir_path, "/spiffs") != 0) {
-    httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Path not allowed");
-    return ESP_FAIL;
-  }
-
-  DIR *d = opendir(dir_path);
-  cJSON *json = cJSON_CreateObject();
-  cJSON *files = cJSON_CreateArray();
-
-  if (d) {
-    struct dirent *entry;
-    while ((entry = readdir(d)) != NULL) {
-      cJSON *item = cJSON_CreateObject();
-      cJSON_AddStringToObject(item, "name", entry->d_name);
-
-      char full_path[320];
-      snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entry->d_name);
-      struct stat st;
-      if (stat(full_path, &st) == 0) {
-        cJSON_AddNumberToObject(item, "size", (double)st.st_size);
-      }
-      cJSON_AddItemToArray(files, item);
-    }
-    closedir(d);
-    cJSON_AddBoolToObject(json, "success", true);
-  } else {
-    cJSON_AddBoolToObject(json, "success", false);
-    cJSON_AddStringToObject(json, "error", "Cannot open directory");
-  }
-
-  cJSON_AddItemToObject(json, "files", files);
-  char *json_str = cJSON_Print(json);
-  httpd_resp_set_type(req, "application/json");
-  httpd_resp_send(req, json_str, HTTPD_RESP_USE_STRLEN);
-  free(json_str);
-  cJSON_Delete(json);
-  return ESP_OK;
-}
-
-/* ================================================================== */
-/*  EQ Page + API  (only when TAS58xx DAC is configured)               */
-/* ================================================================== */
-
 
 /*  Noise: idle DAC mute, Wi-Fi TX cap, timed A/B tests                 */
 
@@ -1207,7 +1061,7 @@ esp_err_t web_server_start(uint16_t port) {
 #endif
   config.lru_purge_enable = true; // Reclaim stale sockets when all are in use
   config.max_uri_handlers =
-      39; // captive portal, EQ, speedtest, brightness, channel, update, cover
+      36; // captive portal, speedtest, brightness, channel, update, cover
 #ifdef DAC_HAS_SUB_OFFSET
   config.max_uri_handlers += 2; // sub level get/post
 #endif
@@ -1235,59 +1089,59 @@ esp_err_t web_server_start(uint16_t port) {
   }
 #endif
 #ifdef CONFIG_SPOTIFY_ENABLED
-  err = spotify_register_http(s_server);
+  err = spotify_register_http(s_server, web_guard_register);
   if (err != ESP_OK) { httpd_stop(s_server); s_server = NULL; return err; }
 #endif
   // Register handlers
   httpd_uri_t root_uri = {
       .uri = "/", .method = HTTP_GET, .handler = root_handler};
-  httpd_register_uri_handler(s_server, &root_uri);
+  web_guard_register(s_server, &root_uri);
 
   httpd_uri_t favicon_uri = {
       .uri = "/favicon.ico", .method = HTTP_GET, .handler = favicon_handler};
-  httpd_register_uri_handler(s_server, &favicon_uri);
+  web_guard_register(s_server, &favicon_uri);
 
   httpd_uri_t logs_uri = {
       .uri = "/logs", .method = HTTP_GET, .handler = logs_page_handler};
-  httpd_register_uri_handler(s_server, &logs_uri);
+  web_guard_register(s_server, &logs_uri);
 
   httpd_uri_t speedtest_page_uri = {.uri = "/speedtest",
                                     .method = HTTP_GET,
                                     .handler = speedtest_page_handler};
-  httpd_register_uri_handler(s_server, &speedtest_page_uri);
+  web_guard_register(s_server, &speedtest_page_uri);
 
   httpd_uri_t update_get_uri = {
       .uri = "/api/update", .method = HTTP_GET, .handler = update_get_handler};
-  httpd_register_uri_handler(s_server, &update_get_uri);
+  web_guard_register(s_server, &update_get_uri);
   httpd_uri_t update_post_uri = {.uri = "/api/update",
                                  .method = HTTP_POST,
                                  .handler = update_post_handler};
-  httpd_register_uri_handler(s_server, &update_post_uri);
+  web_guard_register(s_server, &update_post_uri);
 
   httpd_uri_t speedtest_ping_uri = {.uri = "/api/speedtest/ping",
                                     .method = HTTP_GET,
                                     .handler = speedtest_ping_handler};
-  httpd_register_uri_handler(s_server, &speedtest_ping_uri);
+  web_guard_register(s_server, &speedtest_ping_uri);
 
   httpd_uri_t speedtest_dl_uri = {.uri = "/api/speedtest/download",
                                   .method = HTTP_GET,
                                   .handler = speedtest_download_handler};
-  httpd_register_uri_handler(s_server, &speedtest_dl_uri);
+  web_guard_register(s_server, &speedtest_dl_uri);
 
   httpd_uri_t speedtest_ul_uri = {.uri = "/api/speedtest/upload",
                                   .method = HTTP_POST,
                                   .handler = speedtest_upload_handler};
-  httpd_register_uri_handler(s_server, &speedtest_ul_uri);
+  web_guard_register(s_server, &speedtest_ul_uri);
 
   httpd_uri_t wifi_scan_uri = {.uri = "/api/wifi/scan",
                                .method = HTTP_GET,
                                .handler = wifi_scan_handler};
-  httpd_register_uri_handler(s_server, &wifi_scan_uri);
+  web_guard_register(s_server, &wifi_scan_uri);
 
   httpd_uri_t wifi_config_uri = {.uri = "/api/wifi/config",
                                  .method = HTTP_POST,
                                  .handler = wifi_config_handler};
-  httpd_register_uri_handler(s_server, &wifi_config_uri);
+  web_guard_register(s_server, &wifi_config_uri);
 
   if (!s_np_lock) {
     s_np_lock = xSemaphoreCreateMutex();
@@ -1296,124 +1150,109 @@ esp_err_t web_server_start(uint16_t port) {
   httpd_uri_t noise_get_uri = {.uri = "/api/noise",
                                .method = HTTP_GET,
                                .handler = noise_get_handler};
-  httpd_register_uri_handler(s_server, &noise_get_uri);
+  web_guard_register(s_server, &noise_get_uri);
   httpd_uri_t noise_post_uri = {.uri = "/api/noise",
                                 .method = HTTP_POST,
                                 .handler = noise_post_handler};
-  httpd_register_uri_handler(s_server, &noise_post_uri);
+  web_guard_register(s_server, &noise_post_uri);
 
   httpd_uri_t nowplaying_uri = {.uri = "/api/nowplaying",
                                 .method = HTTP_GET,
                                 .handler = nowplaying_handler};
-  httpd_register_uri_handler(s_server, &nowplaying_uri);
+  web_guard_register(s_server, &nowplaying_uri);
   httpd_uri_t cover_uri = {
       .uri = "/api/cover", .method = HTTP_GET, .handler = cover_handler};
-  httpd_register_uri_handler(s_server, &cover_uri);
+  web_guard_register(s_server, &cover_uri);
   httpd_uri_t ws_nowplaying_uri = {.uri = "/ws/nowplaying",
                                    .method = HTTP_GET,
                                    .handler = ws_nowplaying_handler,
                                    .is_websocket = true};
-  httpd_register_uri_handler(s_server, &ws_nowplaying_uri);
+  web_guard_register(s_server, &ws_nowplaying_uri);
 
   httpd_uri_t wifi_status_uri = {.uri = "/api/wifi/status",
                                  .method = HTTP_GET,
                                  .handler = wifi_status_handler};
-  httpd_register_uri_handler(s_server, &wifi_status_uri);
+  web_guard_register(s_server, &wifi_status_uri);
 
   httpd_uri_t device_name_uri = {.uri = "/api/device/name",
                                  .method = HTTP_POST,
                                  .handler = device_name_handler};
-  httpd_register_uri_handler(s_server, &device_name_uri);
+  web_guard_register(s_server, &device_name_uri);
 
   httpd_uri_t led_brightness_get_uri = {.uri = "/api/led/brightness",
                                         .method = HTTP_GET,
                                         .handler = led_brightness_get_handler};
-  httpd_register_uri_handler(s_server, &led_brightness_get_uri);
+  web_guard_register(s_server, &led_brightness_get_uri);
 
   httpd_uri_t led_brightness_post_uri = {.uri = "/api/led/brightness",
                                          .method = HTTP_POST,
                                          .handler =
                                              led_brightness_post_handler};
-  httpd_register_uri_handler(s_server, &led_brightness_post_uri);
+  web_guard_register(s_server, &led_brightness_post_uri);
 
   httpd_uri_t channel_mode_get_uri = {.uri = "/api/audio/channel",
                                       .method = HTTP_GET,
                                       .handler = channel_mode_get_handler};
-  httpd_register_uri_handler(s_server, &channel_mode_get_uri);
+  web_guard_register(s_server, &channel_mode_get_uri);
 
   httpd_uri_t channel_mode_post_uri = {.uri = "/api/audio/channel",
                                        .method = HTTP_POST,
                                        .handler = channel_mode_post_handler};
-  httpd_register_uri_handler(s_server, &channel_mode_post_uri);
+  web_guard_register(s_server, &channel_mode_post_uri);
 
 #ifdef DAC_HAS_SUB_OFFSET
   httpd_uri_t sub_offset_get_uri = {.uri = "/api/audio/sub",
                                     .method = HTTP_GET,
                                     .handler = sub_offset_get_handler};
-  httpd_register_uri_handler(s_server, &sub_offset_get_uri);
+  web_guard_register(s_server, &sub_offset_get_uri);
 
   httpd_uri_t sub_offset_post_uri = {.uri = "/api/audio/sub",
                                      .method = HTTP_POST,
                                      .handler = sub_offset_post_handler};
-  httpd_register_uri_handler(s_server, &sub_offset_post_uri);
+  web_guard_register(s_server, &sub_offset_post_uri);
 #endif
 
 
   httpd_uri_t ota_uri = {.uri = "/api/ota/update",
                          .method = HTTP_POST,
                          .handler = ota_update_handler};
-  httpd_register_uri_handler(s_server, &ota_uri);
+  web_guard_register(s_server, &ota_uri);
 
   httpd_uri_t system_info_uri = {.uri = "/api/system/info",
                                  .method = HTTP_GET,
                                  .handler = system_info_handler};
-  httpd_register_uri_handler(s_server, &system_info_uri);
+  web_guard_register(s_server, &system_info_uri);
 
   httpd_uri_t system_restart_uri = {.uri = "/api/system/restart",
                                     .method = HTTP_POST,
                                     .handler = system_restart_handler};
-  httpd_register_uri_handler(s_server, &system_restart_uri);
-
-  // File management API
-  httpd_uri_t fs_upload_uri = {.uri = "/api/fs/upload",
-                               .method = HTTP_POST,
-                               .handler = fs_upload_handler};
-  httpd_register_uri_handler(s_server, &fs_upload_uri);
-
-  httpd_uri_t fs_delete_uri = {.uri = "/api/fs/delete",
-                               .method = HTTP_POST,
-                               .handler = fs_delete_handler};
-  httpd_register_uri_handler(s_server, &fs_delete_uri);
-
-  httpd_uri_t fs_list_uri = {
-      .uri = "/api/fs/list", .method = HTTP_GET, .handler = fs_list_handler};
-  httpd_register_uri_handler(s_server, &fs_list_uri);
+  web_guard_register(s_server, &system_restart_uri);
 
   // Captive portal detection endpoints
   // Apple iOS/macOS
   httpd_uri_t apple_captive1 = {.uri = "/hotspot-detect.html",
                                 .method = HTTP_GET,
                                 .handler = captive_apple_handler};
-  httpd_register_uri_handler(s_server, &apple_captive1);
+  web_guard_register(s_server, &apple_captive1);
 
   httpd_uri_t apple_captive2 = {.uri = "/library/test/success.html",
                                 .method = HTTP_GET,
                                 .handler = captive_apple_handler};
-  httpd_register_uri_handler(s_server, &apple_captive2);
+  web_guard_register(s_server, &apple_captive2);
 
   // Android
   httpd_uri_t android_captive = {.uri = "/generate_204",
                                  .method = HTTP_GET,
                                  .handler = captive_android_handler};
-  httpd_register_uri_handler(s_server, &android_captive);
+  web_guard_register(s_server, &android_captive);
 
   // Windows
   httpd_uri_t windows_captive = {.uri = "/connecttest.txt",
                                  .method = HTTP_GET,
                                  .handler = captive_windows_handler};
-  httpd_register_uri_handler(s_server, &windows_captive);
+  web_guard_register(s_server, &windows_captive);
   windows_captive.uri = "/redirect";
-  httpd_register_uri_handler(s_server, &windows_captive);
+  web_guard_register(s_server, &windows_captive);
 
 
   log_stream_register(s_server);

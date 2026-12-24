@@ -250,8 +250,9 @@ static void event_port_task(void *pvParameters) {
           break;
         }
         if (ret > 0 && FD_ISSET(event_client_socket, &cfds)) {
-          char buf[16];
-          ssize_t n = recv(event_client_socket, buf, sizeof(buf), MSG_PEEK);
+          // Read and drop: peeking would make select() return at once forever
+          char buf[64];
+          ssize_t n = recv(event_client_socket, buf, sizeof(buf), 0);
           if (n <= 0) {
             close(event_client_socket);
             event_client_socket = -1;
@@ -1133,7 +1134,7 @@ static void handle_setup(int socket, rtsp_conn_t *conn,
     } else if (ekey_len > 16 && conn->hap_session &&
                conn->hap_session->session_established) {
       uint8_t nonce[12] = {0};
-      uint8_t decrypted_key[32];
+      uint8_t decrypted_key[sizeof(ekey_encrypted)];
       unsigned long long decrypted_len;
 
       if (crypto_aead_chacha20poly1305_ietf_decrypt(

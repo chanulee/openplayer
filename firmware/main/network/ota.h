@@ -5,6 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define OTA_MAX_BYTES (3 * 1024 * 1024) // one OTA slot (partitions.csv)
+// Give up on an upload after this many receive timeouts in a row (5 s each):
+// the web server has one task, so a vanished browser would block it for good.
+#define OTA_MAX_STALLS 6
+
 /**
  * Perform OTA update from HTTP POST request containing raw firmware binary.
  * Does not restart - caller should send response then call esp_restart().

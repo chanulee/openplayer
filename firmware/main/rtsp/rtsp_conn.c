@@ -1,5 +1,6 @@
 #include "rtsp_conn.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -113,9 +114,10 @@ void rtsp_conn_cleanup(rtsp_conn_t *conn) {
 }
 
 void rtsp_conn_set_volume(rtsp_conn_t *conn, float volume_db) {
-  if (!conn) {
+  if (!conn || !isfinite(volume_db)) {
     return;
   }
+  volume_db = fminf(fmaxf(volume_db, -144.0f), 0.0f);
 
   conn->volume_db = volume_db;
 

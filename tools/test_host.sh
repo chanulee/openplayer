@@ -28,6 +28,12 @@ clang $net_flags $keepidle -I tests/stubs -I firmware/main/network \
 clang $net_flags -I tests/stubs/wifi -I tests/stubs -I firmware/main/network -I firmware/main \
   tests/test_wifi_retry.c -o "$build_dir/wifi"
 "$build_dir/wifi"
+clang $net_flags -I tests/stubs -I firmware/main/network tests/test_web_guard.c -o "$build_dir/guard"
+"$build_dir/guard"
+clang $net_flags -O1 -I firmware/main/plist tests/test_bplist.c -o "$build_dir/bplist"
+"$build_dir/bplist"
+clang $net_flags -I tests/stubs -I firmware/main/audio tests/test_audio_buffer.c -o "$build_dir/buffer"
+"$build_dir/buffer"
 clang -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
   -DCONFIG_SPOTIFY_ENABLED=1 -DCONFIG_BT_A2DP_ENABLE=1 \
   -I tests/stubs -I firmware/main/audio -I firmware/main/rtsp -I firmware/main -I firmware/main/network \

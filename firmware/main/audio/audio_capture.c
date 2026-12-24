@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Copyright (c) 2026 Lovelace Inc.
 #include "audio_capture.h"
+#include "web_guard.h"
 #include "pcm_capture.h"
 #include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
@@ -100,7 +101,7 @@ esp_err_t audio_capture_register_http(httpd_handle_t server) {
         {.uri = "/api/capture/wav", .method = HTTP_GET, .handler = wav_handler},
     };
     for (unsigned i = 0; i < sizeof(routes) / sizeof(routes[0]); i++) {
-        esp_err_t err = httpd_register_uri_handler(server, &routes[i]);
+        esp_err_t err = web_guard_register(server, &routes[i]);
         if (err != ESP_OK) return err;
     }
     return ESP_OK;

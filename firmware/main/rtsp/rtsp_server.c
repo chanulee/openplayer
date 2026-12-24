@@ -257,8 +257,9 @@ static void client_task(void *pvParameters) {
       buf_capacity = new_cap;
     }
 
+    // Keep one byte free: process_rtsp_buffer() terminates the message
     ssize_t recv_len =
-        recv(slot->socket, buffer + buf_len, buf_capacity - buf_len, 0);
+        recv(slot->socket, buffer + buf_len, buf_capacity - buf_len - 1, 0);
     if (recv_len <= 0) {
       if (recv_len < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
         continue;

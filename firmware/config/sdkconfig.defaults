@@ -63,6 +63,8 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # HTTP server — limit open sockets to avoid LWIP socket exhaustion.
 # Default is 7; with RTSP + audio + NTP + PTP + WiFi the budget is tight.
 CONFIG_HTTPD_WS_SUPPORT=y
+# web_guard.c checks the Origin before a WebSocket opens
+CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y
 
 # Memory Tweaks
 # Push allocations > 1024 bytes to SPIRAM, keeping internal DRAM free for

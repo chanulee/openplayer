@@ -73,7 +73,9 @@ static bool audio_buffer_queue_chunk(audio_buffer_t *buffer,
   /* Pop a free slot */
   uint16_t slot = buffer->free_stack[--buffer->free_top];
 
-  /* Build frame into pool slot */
+  portEXIT_CRITICAL(&buffer->lock);
+
+  /* Build the frame with interrupts on: nobody else can see a popped slot */
   uint8_t *dest = slot_ptr(buffer, slot);
   audio_frame_header_t *hdr = (audio_frame_header_t *)dest;
   hdr->rtp_timestamp = timestamp;
@@ -83,6 +85,8 @@ static bool audio_buffer_queue_chunk(audio_buffer_t *buffer,
 
   size_t pcm_bytes = samples * channels * sizeof(int16_t);
   memcpy(dest + sizeof(audio_frame_header_t), pcm_data, pcm_bytes);
+
+  portENTER_CRITICAL(&buffer->lock);
 
   /* Binary search for insertion position */
   int pos = sorted_insert_pos(buffer, timestamp);
@@ -413,6 +417,9 @@ bool audio_buffer_queue_decoded(audio_buffer_t *buffer, audio_stats_t *stats,
 
   if (channels <= 0) {
     channels = 2;
+  }
+  if (channels > AUDIO_MAX_CHANNELS) {
+    return false; /* would not fit a slot */
   }
 
   size_t offset = 0;

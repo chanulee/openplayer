@@ -30,6 +30,10 @@ typedef struct { int content_len; } httpd_req_t;
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGE(...) ((void)0)
 #define pdMS_TO_TICKS(x) (x)
+#define OTA_MAX_BYTES 5000
+#define HTTPD_413_CONTENT_TOO_LARGE 413
+static int busy;
+static int auto_update_busy(void) { return busy; }
 static int stops, starts, updates, reboots, status, sends, update_err, restart_err;
 static const char *esp_err_to_name(int err) { assert(err == update_err); return "OTA error"; }
 static void rtsp_server_stop(void) { ++stops; }
@@ -49,7 +53,14 @@ int main(void) {
   httpd_req_t req = {0};
   assert(ota_update_handler(&req) == ESP_FAIL);
   assert(status == 400 && stops == 0 && starts == 0 && updates == 0);
+  /* Oversized file, or the automatic update already writing the slot. */
+  req.content_len = 5001;
+  assert(ota_update_handler(&req) == ESP_FAIL && status == 413);
   req.content_len = 4096;
+  busy = 1;
+  assert(ota_update_handler(&req) == ESP_FAIL && status == 400);
+  assert(stops == 0 && updates == 0);
+  busy = 0;
   /* Invalid image, interrupted upload, and inability to restart the server. */
   for (int i = 1; i <= 3; ++i) {
     stops = starts = updates = reboots = sends = status = 0;

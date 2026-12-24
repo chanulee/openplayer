@@ -463,7 +463,8 @@ extern "C" esp_err_t spotify_init(const char *name, const spotify_callbacks_t *c
     try { bell::setDefaultLogger(); player=new Player(name, *callbacks); return ESP_OK; }
     catch (...) { return ESP_ERR_NO_MEM; }
 }
-extern "C" esp_err_t spotify_register_http(httpd_handle_t server) {
+extern "C" esp_err_t spotify_register_http(httpd_handle_t server,
+                                           esp_err_t (*add)(httpd_handle_t, const httpd_uri_t *)) {
     if (!player) return ESP_ERR_INVALID_STATE;
     auto make_route=[](const char *uri, httpd_method_t method, esp_err_t (*handler)(httpd_req_t *)) {
         httpd_uri_t route={};
@@ -480,7 +481,7 @@ extern "C" esp_err_t spotify_register_http(httpd_handle_t server) {
         make_route("/api/spotify/enabled", HTTP_POST, enabled_handler),
     };
     for (const auto &route : routes) {
-        esp_err_t err=httpd_register_uri_handler(server, &route);
+        esp_err_t err=add(server, &route);
         if (err!=ESP_OK) return err;
     }
     return ESP_OK;

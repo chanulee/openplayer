@@ -73,16 +73,18 @@ static esp_err_t ota_buffered(httpd_req_t *req) {
   // Receive entire firmware into RAM
   ESP_LOGI(TAG, "Receiving firmware into PSRAM (%zu bytes)...", fw_size);
   size_t received = 0;
+  int stalls = 0;
   while (received < fw_size) {
     int recv_len =
         httpd_req_recv(req, (char *)fw_buf + received, fw_size - received);
-    if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) {
+    if (recv_len == HTTPD_SOCK_ERR_TIMEOUT && ++stalls < OTA_MAX_STALLS) {
       continue;
     } else if (recv_len <= 0) {
       ESP_LOGE(TAG, "Receive error: %d", recv_len);
       heap_caps_free(fw_buf);
       return ESP_FAIL;
     }
+    stalls = 0;
     received += recv_len;
   }
 
@@ -158,12 +160,13 @@ static esp_err_t ota_streaming(httpd_req_t *req) {
 
   char buf[1024];
   size_t remaining = req->content_len;
+  int stalls = 0;
   ESP_LOGI(TAG, "Receiving firmware via streaming (%zu bytes)...", remaining);
 
   while (remaining > 0) {
     int recv_len = httpd_req_recv(req, buf, MIN(remaining, sizeof(buf)));
 
-    if (recv_len == HTTPD_SOCK_ERR_TIMEOUT) {
+    if (recv_len == HTTPD_SOCK_ERR_TIMEOUT && ++stalls < OTA_MAX_STALLS) {
       continue;
     } else if (recv_len <= 0) {
       ESP_LOGE(TAG, "Receive error: %d", recv_len);
@@ -177,6 +180,7 @@ static esp_err_t ota_streaming(httpd_req_t *req) {
       return ESP_FAIL;
     }
 
+    stalls = 0;
     remaining -= recv_len;
   }
 
